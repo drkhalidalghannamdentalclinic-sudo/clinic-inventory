@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تسعير العيادة</title>
+<meta name="claude:search" content="تطبيق تسعير لعيادة أسنان: يحسب تكلفة كل خدمة من الخامات بالدولار ووقت الكرسي والمصاريف الثابتة، ويطلع السعر بالجنيه حسب سعر الصرف. فيه مكتبة خامات وقائمة خدمات وعروض أسعار للمرضى تتنسخ للواتساب أو تتطبع. حاسبة تسعير، price list، quotation.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#dff1f7,#06222e);--card:light-dark(#ffffff,#0c3242);--ink:light-dark(#06222e,#e6f4f9);--mute:light-dark(#4b6772,#93b3bf);--line:light-dark(#b9dbe7,#1d4a5c);--acc:#ff2e7e;--band:#06222e;--c1:#2c7da0;--c2:#ff9f1c;--c3:#7b6cf6;--c4:#2ec4b6}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans Arabic",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{margin:0;line-height:1.15}
+.num{font-family:"Space Grotesk","IBM Plex Sans Arabic",sans-serif;font-variant-numeric:tabular-nums}
+input,select,textarea,button{font:inherit;font-size:16px;color:inherit}
+input,select,textarea{background:var(--card);border:1.5px solid var(--line);border-radius:10px;padding:9px 11px;min-height:44px;width:100%}
+input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button{cursor:pointer;border:0;border-radius:10px;min-height:44px;padding:8px 16px;background:var(--ink);color:var(--bg);font-weight:700}
+button.ghost{background:transparent;color:var(--ink);border:1.5px solid var(--line)}
+button.hot{background:var(--acc);color:#fff}
+button.x{background:transparent;color:var(--mute);padding:6px 10px;min-width:44px}
+label{display:grid;gap:4px;font-size:14px;color:var(--mute);font-weight:500}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<style>
+header{background:var(--band);color:#e6f4f9;padding:18px 0 0}
+header .top{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:end;justify-content:space-between}
+header h1{font-size:clamp(30px,5vw,46px);font-weight:700}
+header p{margin:4px 0 0;color:#93b3bf;font-size:15px}
+.rate{display:flex;align-items:center;gap:10px;background:#0c3242;border-radius:14px;padding:10px 14px}
+.rate span{font-size:14px;color:#93b3bf}
+.rate input{width:120px;background:#06222e;border-color:#1d4a5c;color:#fff;font-family:"Space Grotesk",sans-serif;font-size:22px;font-weight:700;text-align:center}
+nav{display:flex;gap:4px;margin-top:18px;overflow-x:auto}
+nav a{flex:none;color:#93b3bf;text-decoration:none;padding:12px 18px;border-radius:12px 12px 0 0;font-weight:700}
+nav a.on{background:var(--bg);color:var(--ink)}
+</style>
+<header>
+ <div class="wrap">
+  <div class="top">
+   <div><h1 id="clinicTitle">تسعير العيادة</h1><p>التكلفة بالدولار، والسعر بالجنيه على سعر الصرف الحالي</p></div>
+   <div class="rate"><span>الدولار =</span><input id="rate" class="num" type="number" step="0.01" min="1" inputmode="decimal" aria-label="سعر الدولار بالجنيه"><span>جنيه</span></div>
+  </div>
+  <nav id="tabs">
+   <a href="#services" data-t="services">الخدمات والأسعار</a>
+   <a href="#quote" data-t="quote">عرض سعر لمريض</a>
+   <a href="#materials" data-t="materials">الخامات</a>
+   <a href="#settings" data-t="settings">المصاريف والإعدادات</a>
+  </nav>
+ </div>
+</header>
+
+<style>
+main{padding:22px 0 60px}
+section.view{display:none}section.view.on{display:block}
+.note{font-size:13px;color:var(--mute);margin:6px 0 0}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:12px;margin-bottom:20px}
+.fig{background:var(--card);border-radius:16px;padding:14px 16px}
+.fig b{display:block;font-size:30px;line-height:1.1}
+.fig span{font-size:14px;color:var(--mute)}
+.bar-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:12px}
+.bar-head h2{font-size:24px}
+.row-actions{display:flex;flex-wrap:wrap;gap:8px}
+.svc{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,2fr) auto;gap:6px 20px;align-items:center;background:var(--card);border-radius:16px;padding:14px 18px;margin-bottom:10px;cursor:pointer;border:2px solid transparent}
+.svc:hover{border-color:var(--line)}
+.svc h3{font-size:18px}
+.svc small{color:var(--mute);font-size:13px}
+.price{text-align:end}
+.price b{display:block;font-size:26px;line-height:1.1}
+.price small{display:block}
+.stackbar{display:flex;height:14px;border-radius:7px;overflow:hidden;background:var(--line)}
+.stackbar i{display:block;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--mute);margin-top:6px}
+.legend em{font-style:normal}
+.legend em::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:5px;background:var(--k)}
+.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:20px;background:var(--acc);color:#fff;margin-inline-start:6px;vertical-align:middle}
+@media(max-width:720px){.svc{grid-template-columns:minmax(0,1fr) auto}.svc .mid{grid-column:1/-1;grid-row:2}}
+</style>
+<main class="wrap">
+<section class="view" id="v-services">
+ <div class="figs">
+  <div class="fig"><b class="num" id="fPerMin">—</b><span>تكلفة دقيقة الكرسي (مصاريف ثابتة + أجر الطبيب)</span></div>
+  <div class="fig"><b class="num" id="fFixed">—</b><span>المصاريف الثابتة في الشهر</span></div>
+  <div class="fig"><b class="num" id="fCount">—</b><span>خدمة في القائمة</span></div>
+  <div class="fig"><b class="num" id="fBreak">—</b><span>تحتاج تدخّل كام ساعة كرسي في الشهر عشان تغطي المصاريف</span></div>
+ </div>
+ <div class="bar-head"><h2>قائمة الأسعار</h2><div class="row-actions"><input id="svcSearch" type="search" placeholder="دوّر على خدمة" style="width:200px"><button class="hot" data-act="newSvc">+ خدمة جديدة</button></div></div>
+ <div class="legend" style="margin-bottom:12px"><em style="--k:var(--c1)">خامات</em><em style="--k:var(--c2)">معمل</em><em style="--k:var(--c3)">وقت الكرسي</em><em style="--k:var(--c4)">أجر الطبيب</em><em style="--k:var(--acc)">ربح</em></div>
+ <div id="svcList"></div>
+ <p class="note" id="sampleNote">الأرقام الموجودة دلوقتي بيانات تجريبية للتوضيح، غيّرها بأسعار خاماتك ومصاريفك الحقيقية.</p>
+</section>
+
+<style>
+.qgrid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:18px;align-items:start}
+@media(max-width:900px){.qgrid{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--card);border-radius:16px;padding:18px}
+.panel h3{font-size:18px;margin-bottom:12px}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:10px}
+table{width:100%;border-collapse:collapse}
+th{font-size:13px;color:var(--mute);font-weight:500;text-align:start;padding:6px 8px;border-bottom:1.5px solid var(--line)}
+td{padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+td.num{white-space:nowrap}
+td input,td select{min-height:40px;padding:6px 8px}
+.total{display:flex;justify-content:space-between;align-items:baseline;padding:8px 0;border-bottom:1px solid var(--line)}
+.total.big{border:0;padding-top:14px}
+.total.big b{font-size:34px;color:var(--acc)}
+.saved{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.saved div{cursor:pointer}
+.toast{position:fixed;inset-inline:0;bottom:20px;margin:auto;width:max-content;max-width:90vw;background:var(--band);color:#fff;padding:12px 20px;border-radius:12px;opacity:0;pointer-events:none;transition:opacity .2s}
+.toast.on{opacity:1}
+</style>
+<section class="view" id="v-quote">
+ <div class="qgrid">
+  <div class="panel">
+   <h3 id="qHead">عرض سعر جديد</h3>
+   <div class="fields">
+    <label>اسم المريض<input id="qName"></label>
+    <label>الموبايل<input id="qPhone" inputmode="tel"></label>
+    <label>التاريخ<input id="qDate" type="date"></label>
+   </div>
+   <div class="fields" style="margin-top:14px;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,.7fr) auto;align-items:end">
+    <label>الخدمة<select id="qSvc"></select></label>
+    <label>رقم السنة<input id="qTooth" placeholder="مثلاً 36"></label>
+    <label>العدد<input id="qQty" type="number" min="1" value="1"></label>
+    <button data-act="addLine">إضافة</button>
+   </div>
+   <div class="scroll" style="margin-top:14px">
+    <table class="stack"><thead><tr><th>الخدمة</th><th>السنة</th><th>العدد</th><th>سعر الوحدة (ج)</th><th>الإجمالي</th><th></th></tr></thead><tbody id="qLines"></tbody></table>
+   </div>
+   <label style="margin-top:14px">ملاحظات تظهر في العرض<textarea id="qNotes" rows="2"></textarea></label>
+  </div>
+  <div class="panel">
+   <h3>الإجمالي</h3>
+   <div class="total"><span>قبل الخصم</span><b class="num" id="qSub">0</b></div>
+   <div class="total"><span>خصم %</span><input id="qDisc" type="number" min="0" max="100" value="0" style="width:90px"></div>
+   <div class="total big"><span>المطلوب</span><b class="num" id="qTotal">0</b></div>
+   <p class="note" id="qRateNote"></p>
+   <div class="row-actions" style="margin-top:14px">
+    <button class="hot" data-act="saveQuote">حفظ العرض</button>
+    <button class="ghost" data-act="copyQuote">نسخ للواتساب</button>
+    <button class="ghost" data-act="printQuote">طباعة</button>
+    <button class="ghost" data-act="newQuote">عرض جديد</button>
+   </div>
+   <h3 style="margin-top:24px">العروض المحفوظة</h3>
+   <div id="qSaved"></div>
+  </div>
+ </div>
+</section>
+
+<section class="view" id="v-materials">
+ <div class="bar-head"><h2>الخامات</h2><button class="hot" data-act="newMat">+ خامة جديدة</button></div>
+ <p class="note" style="margin:-4px 0 12px">اكتب سعر العبوة وعدد الوحدات اللي فيها (جرام، كارتريدج، جلسة...). الخامة بالدولار سعرها بيتغير تلقائي مع الدولار.</p>
+ <div class="panel scroll">
+  <table class="stack"><thead><tr><th>الخامة</th><th>الوحدة</th><th>سعر العبوة</th><th>العملة</th><th>وحدات في العبوة</th><th>تكلفة الوحدة</th><th></th></tr></thead><tbody id="matRows"></tbody></table>
+ </div>
+</section>
+
+<section class="view" id="v-settings">
+ <div class="qgrid">
+  <div class="panel">
+   <h3>المصاريف الثابتة الشهرية</h3>
+   <table class="stack"><thead><tr><th>البند</th><th>المبلغ</th><th>العملة</th><th></th></tr></thead><tbody id="fixRows"></tbody></table>
+   <div class="row-actions" style="margin-top:10px"><button class="ghost" data-act="newFix">+ بند</button></div>
+   <div class="total big"><span>الإجمالي في الشهر</span><b class="num" id="fixTotal">0</b></div>
+  </div>
+  <div class="panel">
+   <h3>وقت الشغل والربح</h3>
+   <div class="fields">
+    <label>اسم العيادة<input id="sName"></label>
+    <label>عدد الكراسي<input id="sChairs" type="number" min="1"></label>
+    <label>أيام الشغل في الشهر<input id="sDays" type="number" min="1"></label>
+    <label>ساعات الشغل في اليوم<input id="sHours" type="number" min="1" step="0.5"></label>
+    <label>نسبة الإشغال الفعلي %<input id="sUtil" type="number" min="5" max="100"></label>
+    <label>أجر الطبيب في الساعة (ج)<input id="sDoc" type="number" min="0"></label>
+    <label>نسبة الربح فوق التكلفة %<input id="sMarkup" type="number" min="0"></label>
+    <label>تقريب الأسعار لأقرب (ج)<input id="sRound" type="number" min="1"></label>
+    <label>صلاحية عرض السعر (يوم)<input id="sValid" type="number" min="1"></label>
+   </div>
+   <p class="note">نسبة الإشغال: الوقت اللي الكرسي فعلاً شغال فيه بمريض. المصاريف الثابتة بتتوزع على الوقت ده بس.</p>
+  </div>
+ </div>
+ <div class="panel" style="margin-top:18px">
+  <h3>نسخة احتياطية</h3>
+  <p class="note" style="margin:0 0 10px">البيانات محفوظة على المتصفح ده بس. خد نسخة كل فترة، وتقدر ترجّعها على أي جهاز.</p>
+  <div class="row-actions">
+   <button class="ghost" data-act="exportData">تنزيل نسخة</button>
+   <button class="ghost" data-act="copyData">نسخ البيانات</button>
+   <label class="ghost" style="display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;border:1.5px solid var(--line);border-radius:10px;color:var(--ink);font-weight:700;cursor:pointer">استرجاع من ملف<input id="importFile" type="file" accept=".json,application/json" hidden></label>
+  </div>
+  <textarea id="importText" rows="3" style="margin-top:10px" placeholder="أو الصق البيانات المنسوخة هنا واضغط استرجاع"></textarea>
+  <div class="row-actions" style="margin-top:8px"><button class="ghost" data-act="importPaste">استرجاع من النص</button><button class="x" data-act="resetAll">مسح كل البيانات والرجوع للتجريبية</button></div>
+ </div>
+</section>
+</main>
+
+<style>
+.ov{position:fixed;inset:0;background:rgba(6,34,46,.55);display:none;align-items:flex-start;justify-content:center;padding:4vh 12px;overflow-y:auto;z-index:20}
+.ov.on{display:flex}
+.dlg{background:var(--card);border-radius:18px;padding:20px;width:min(760px,100%)}
+.dlg h3{font-size:22px;margin-bottom:14px}
+.calc{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:10px;margin:16px 0;padding:14px;border-radius:14px;background:var(--bg)}
+.calc div span{display:block;font-size:13px;color:var(--mute)}
+.calc div b{font-size:20px}
+.calc .p b{color:var(--acc);font-size:26px}
+.confirm{display:none;gap:8px;align-items:center;flex-wrap:wrap}
+.confirm.on{display:flex}
+</style>
+<div class="ov" id="ov" role="dialog" aria-modal="true" aria-labelledby="dTitle">
+ <div class="dlg">
+  <h3 id="dTitle">خدمة</h3>
+  <div class="fields">
+   <label style="grid-column:span 2">اسم الخدمة<input id="dName"></label>
+   <label>المدة (دقيقة)<input id="dMin" type="number" min="0"></label>
+   <label>مصاريف معمل<input id="dLab" type="number" min="0" step="0.01"></label>
+   <label>عملة المعمل<select id="dLabCur"><option value="USD">دولار</option><option value="EGP">جنيه</option></select></label>
+   <label>نسبة ربح خاصة % (فاضي = العامة)<input id="dMk" type="number" min="0"></label>
+  </div>
+  <h3 style="font-size:17px;margin:16px 0 8px">الخامات المستخدمة</h3>
+  <div class="scroll"><table class="stack"><thead><tr><th>الخامة</th><th>الكمية</th><th>التكلفة</th><th></th></tr></thead><tbody id="dItems"></tbody></table></div>
+  <div class="row-actions" style="margin-top:8px"><button class="ghost" data-act="addItem">+ خامة</button></div>
+  <div class="calc" id="dCalc"></div>
+  <div class="fields" style="align-items:end">
+   <label>سعر يدوي بالجنيه (فاضي = السعر المقترح)<input id="dManual" type="number" min="0"></label>
+   <p class="note" style="margin:0 0 10px">السعر اليدوي بيتحفظ بالدولار، فلما الدولار يتحرك يتحرك معاه.</p>
+  </div>
+  <div class="row-actions" style="margin-top:16px;justify-content:space-between">
+   <div class="row-actions"><button class="hot" data-act="saveSvc">حفظ</button><button class="ghost" data-act="closeDlg">إلغاء</button></div>
+   <div><button class="x" data-act="askDelSvc" id="delBtn">حذف الخدمة</button>
+   <span class="confirm" id="delConfirm">متأكد؟ <button class="hot" data-act="delSvc">أيوه احذف</button><button class="ghost" data-act="noDel">لأ</button></span></div>
+  </div>
+ </div>
+</div>
+
+<style>
+#printArea{display:none}
+@media print{
+ body{background:#fff;color:#000}
+ header,main,.ov,.toast{display:none!important}
+ #printArea{display:block;padding:24px;font-size:14px}
+ #printArea h2{font-size:26px;margin-bottom:4px}
+ #printArea table{margin:16px 0}
+ #printArea th,#printArea td{border-bottom:1px solid #999;color:#000}
+}
+</style>
+<div id="printArea"></div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+{
+const KEY='dentalPricing.v1';
+const uid=()=>Math.random().toString(36).slice(2,9);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+const n=v=>{const x=parseFloat(v);return isFinite(x)?x:0};
+const fmt=(v,d=0)=>Number(v||0).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const egp=v=>fmt(v)+' ج';
+const usd=v=>'$'+fmt(v,2);
+const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+
+function sample(){
+ const m=(name,unit,price,cur,qty)=>({id:uid(),name,unit,price,cur,qty});
+ const M={
+  comp:m('كومبوزيت (سرنجة 4 جم)','جرام',22,'USD',4),
+  bond:m('بوند (5 مل)','استخدام',55,'USD',100),
+  etch:m('إتش','استخدام',8,'USD',50),
+  anest:m('بنج (علبة 50 كارتريدج)','كارتريدج',30,'USD',50),
+  dispo:m('مستهلكات (جوانتي، ماسك، مريلة، شفاط)','مريض',300,'EGP',50),
+  files:m('فايلات روتاري (6 فايل)','فايل',40,'USD',6),
+  gp:m('جوتا بيركا (علبة)','كون',10,'USD',120),
+  seal:m('سيلر','استخدام',35,'USD',40),
+  irr:m('هيبوكلوريت ومحاليل','جلسة',150,'EGP',20),
+  paste:m('معجون تلميع','استخدام',15,'USD',60),
+  imp:m('مادة طبعة','طبعة',45,'USD',8)
+ };
+ const s=(name,min,lab,labCur,items)=>({id:uid(),name,min,lab,labCur,mk:null,manualUSD:null,items:items.map(([k,q])=>({m:M[k].id,q}))});
+ return {
+  v:1,sample:true,
+  set:{rate:54.05,name:'تسعير العيادة',chairs:1,days:26,hours:8,util:70,doc:600,markup:40,round:50,valid:7},
+  fixed:[{id:uid(),name:'إيجار',amt:15000,cur:'EGP'},{id:uid(),name:'مرتبات المساعدين والاستقبال',amt:22000,cur:'EGP'},{id:uid(),name:'كهرباء ومياه وإنترنت',amt:3500,cur:'EGP'},{id:uid(),name:'صيانة أجهزة',amt:100,cur:'USD'},{id:uid(),name:'تعقيم ونظافة',amt:2000,cur:'EGP'}],
+  mats:Object.values(M),
+  svcs:[
+   s('كشف واستشارة',20,0,'USD',[['dispo',1]]),
+   s('حشو كومبوزيت (سطح واحد)',40,0,'USD',[['dispo',1],['anest',1],['comp',0.3],['bond',1],['etch',1]]),
+   s('حشو كومبوزيت (سطحين أو أكتر)',60,0,'USD',[['dispo',1],['anest',1],['comp',0.6],['bond',1],['etch',1]]),
+   s('علاج عصب ضرس (روتاري)',90,0,'USD',[['dispo',2],['anest',2],['files',3],['gp',6],['seal',1],['irr',1]]),
+   s('خلع بسيط',25,0,'USD',[['dispo',1],['anest',2]]),
+   s('تنظيف جير وتلميع',40,0,'USD',[['dispo',1],['paste',1]]),
+   s('تاج زيركون',60,60,'USD',[['dispo',2],['anest',1],['imp',1]])
+  ],
+  quotes:[],qno:1
+ };
+}
+
+let S;
+try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){S=null}
+if(!S||!S.set)S=sample();
+let draft=null;
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+function toast(t){const el=$('toast');el.textContent=t;el.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>el.classList.remove('on'),2200)}
+
+/* ---- calculations ---- */
+const toEGP=(v,cur)=>cur==='USD'?n(v)*n(S.set.rate):n(v);
+const matUnit=m=>n(m.qty)>0?toEGP(m.price,m.cur)/n(m.qty):0;
+const fixedEGP=()=>S.fixed.reduce((a,f)=>a+toEGP(f.amt,f.cur),0);
+const effMin=()=>Math.max(1,n(S.set.chairs)*n(S.set.days)*n(S.set.hours)*n(S.set.util)/100*60);
+const chairPerMin=()=>fixedEGP()/effMin();
+const docPerMin=()=>n(S.set.doc)/60;
+function calc(s){
+ const mats=(s.items||[]).reduce((a,it)=>{const m=S.mats.find(x=>x.id===it.m);return a+(m?matUnit(m)*n(it.q):0)},0);
+ const lab=toEGP(s.lab,s.labCur);
+ const chair=n(s.min)*chairPerMin();
+ const doc=n(s.min)*docPerMin();
+ const cost=mats+lab+chair+doc;
+ const mk=s.mk===null||s.mk===''||s.mk===undefined?n(S.set.markup):n(s.mk);
+ const r=Math.max(1,n(S.set.round));
+ const suggested=Math.ceil(cost*(1+mk/100)/r)*r;
+ const manual=s.manualUSD!==null&&s.manualUSD!==undefined&&s.manualUSD!=='';
+ const price=manual?Math.round(n(s.manualUSD)*n(S.set.rate)/r)*r:suggested;
+ return {mats,lab,chair,doc,cost,suggested,price,manual,profit:price-cost,mk};
+}
+
+/* ---- routing ---- */
+const views=['services','quote','materials','settings'];
+function route(){
+ const v=views.includes(location.hash.slice(1))?location.hash.slice(1):'services';
+ views.forEach(x=>$('v-'+x).classList.toggle('on',x===v));
+ document.querySelectorAll('#tabs a').forEach(a=>{a.classList.toggle('on',a.dataset.t===v);if(a.dataset.t===v)a.scrollIntoView({block:'nearest',inline:'nearest'})});
+}
+addEventListener('hashchange',route);
+
+/* ---- render ---- */
+function renderServices(){
+ $('fPerMin').textContent=fmt(chairPerMin()+docPerMin(),1)+' ج';
+ $('fFixed').textContent=egp(fixedEGP());
+ $('fCount').textContent=S.svcs.length;
+ const avgProfitPerMin=(()=>{let p=0,m=0;S.svcs.forEach(s=>{const c=calc(s);if(n(s.min)>0){p+=c.price-c.mats-c.lab-c.doc;m+=n(s.min)}});return m?p/m:0})();
+ $('fBreak').textContent=avgProfitPerMin>0?fmt(fixedEGP()/avgProfitPerMin/60,0)+' ساعة':'—';
+ const q=$('svcSearch').value.trim();
+ const list=S.svcs.filter(s=>!q||s.name.includes(q));
+ $('svcList').innerHTML=list.map(s=>{
+  const c=calc(s),tot=Math.max(c.price,c.cost,1);
+  const seg=[[c.mats,'--c1'],[c.lab,'--c2'],[c.chair,'--c3'],[c.doc,'--c4'],[Math.max(0,c.profit),'--acc']];
+  return `<div class="svc" data-act="editSvc" data-id="${esc(s.id)}" tabindex="0" role="button">
+   <div><h3>${esc(s.name)}${c.manual?'<span class="tag">يدوي</span>':''}</h3><small class="num">${fmt(s.min)} دقيقة · التكلفة ${egp(c.cost)}</small></div>
+   <div class="mid"><div class="stackbar">${seg.map(([v,k])=>`<i style="width:${(v/tot*100).toFixed(1)}%;background:var(${k})"></i>`).join('')}</div>
+   <small class="num" style="color:${c.profit<0?'var(--acc)':'var(--mute)'}">ربح ${egp(c.profit)} (${c.cost>0?fmt(c.profit/c.cost*100):0}% فوق التكلفة)</small></div>
+   <div class="price"><b class="num">${egp(c.price)}</b><small class="num" style="color:var(--mute)">≈ ${usd(c.price/n(S.set.rate))}</small></div>
+  </div>`}).join('')||'<p class="note">مفيش خدمات مطابقة.</p>';
+ $('sampleNote').style.display=S.sample?'block':'none';
+}
+
+function renderMaterials(){
+ $('matRows').innerHTML=S.mats.map(m=>`<tr data-id="${esc(m.id)}">
+  <td><input data-f="name" value="${esc(m.name)}" aria-label="الخامة"></td>
+  <td><input data-f="unit" value="${esc(m.unit)}" aria-label="الوحدة"></td>
+  <td><input data-f="price" type="number" step="0.01" min="0" value="${esc(m.price)}" aria-label="سعر العبوة"></td>
+  <td><select data-f="cur" aria-label="العملة"><option value="USD"${m.cur==='USD'?' selected':''}>دولار</option><option value="EGP"${m.cur==='EGP'?' selected':''}>جنيه</option></select></td>
+  <td><input data-f="qty" type="number" step="any" min="0" value="${esc(m.qty)}" aria-label="وحدات"></td>
+  <td class="num">${fmt(matUnit(m),2)} ج</td>
+  <td><button class="x" data-act="delMat" aria-label="حذف">✕</button></td></tr>`).join('');
+}
+
+function renderSettings(){
+ $('fixRows').innerHTML=S.fixed.map(f=>`<tr data-id="${esc(f.id)}">
+  <td><input data-f="name" value="${esc(f.name)}" aria-label="البند"></td>
+  <td><input data-f="amt" type="number" min="0" step="any" value="${esc(f.amt)}" aria-label="المبلغ"></td>
+  <td><select data-f="cur" aria-label="العملة"><option value="EGP"${f.cur==='EGP'?' selected':''}>جنيه</option><option value="USD"${f.cur==='USD'?' selected':''}>دولار</option></select></td>
+  <td><button class="x" data-act="delFix" aria-label="حذف">✕</button></td></tr>`).join('');
+ $('fixTotal').textContent=egp(fixedEGP());
+ const map={sName:'name',sChairs:'chairs',sDays:'days',sHours:'hours',sUtil:'util',sDoc:'doc',sMarkup:'markup',sRound:'round',sValid:'valid'};
+ for(const k in map)if(document.activeElement!==$(k))$(k).value=S.set[map[k]];
+}
+
+function renderHeader(){
+ if(document.activeElement!==$('rate'))$('rate').value=S.set.rate;
+ $('clinicTitle').textContent=S.set.name||'تسعير العيادة';
+ document.title=S.set.name||'تسعير العيادة';
+}
+
+/* ---- quotes ---- */
+function blankQuote(){return {id:null,name:'',phone:'',date:today(),lines:[],disc:0,notes:'',rate:null}}
+let Q=blankQuote();
+function qTotals(){const sub=Q.lines.reduce((a,l)=>a+n(l.price)*n(l.qty),0);const total=Math.round(sub*(1-n(Q.disc)/100));return {sub,total}}
+function renderQuote(){
+ $('qSvc').innerHTML=S.svcs.map(s=>`<option value="${esc(s.id)}">${esc(s.name)} — ${egp(calc(s).price)}</option>`).join('');
+ $('qHead').textContent=Q.id?'تعديل عرض رقم '+Q.no:'عرض سعر جديد';
+ if(document.activeElement!==$('qName'))$('qName').value=Q.name;
+ if(document.activeElement!==$('qPhone'))$('qPhone').value=Q.phone;
+ $('qDate').value=Q.date;
+ if(document.activeElement!==$('qNotes'))$('qNotes').value=Q.notes;
+ if(document.activeElement!==$('qDisc'))$('qDisc').value=Q.disc;
+ $('qLines').innerHTML=Q.lines.map((l,i)=>`<tr data-i="${i}">
+  <td>${esc(l.name)}</td>
+  <td><input data-q="tooth" value="${esc(l.tooth)}" aria-label="السنة" style="width:80px"></td>
+  <td><input data-q="qty" type="number" min="1" value="${esc(l.qty)}" aria-label="العدد" style="width:70px"></td>
+  <td><input data-q="price" type="number" min="0" value="${esc(l.price)}" aria-label="السعر" style="width:110px"></td>
+  <td class="num">${egp(n(l.price)*n(l.qty))}</td>
+  <td><button class="x" data-act="delLine" aria-label="حذف">✕</button></td></tr>`).join('')||'<tr><td colspan="6" class="note">ضيف خدمات من فوق.</td></tr>';
+ const t=qTotals();
+ $('qSub').textContent=egp(t.sub);$('qTotal').textContent=egp(t.total);
+ const r=Q.rate||S.set.rate;
+ $('qRateNote').textContent=`محسوب على دولار = ${fmt(r,2)} ج · ≈ ${usd(t.total/r)} · ساري ${S.set.valid} أيام`;
+ $('qSaved').innerHTML=S.quotes.slice().reverse().map(q=>{const s=q.lines.reduce((a,l)=>a+n(l.price)*n(l.qty),0)*(1-n(q.disc)/100);
+  return `<div class="saved" data-id="${esc(q.id)}"><div data-act="openQuote"><b>${esc(q.name||'بدون اسم')}</b><br><small class="num note">#${esc(q.no)} · ${esc(q.date)} · ${egp(Math.round(s))}</small></div><button class="x" data-act="delQuote" aria-label="حذف">✕</button></div>`}).join('')||'<p class="note">لسه مفيش عروض محفوظة.</p>';
+}
+function quoteText(){
+ const t=qTotals(),r=Q.rate||S.set.rate;
+ let s=`${S.set.name}\nعرض سعر${Q.name?' للأستاذ/ة '+Q.name:''}\nالتاريخ: ${Q.date}\n\n`;
+ Q.lines.forEach(l=>{s+=`• ${l.name}${l.tooth?' (سنة '+l.tooth+')':''}${n(l.qty)>1?' × '+l.qty:''}: ${egp(n(l.price)*n(l.qty))}\n`});
+ s+=`\nالإجمالي: ${egp(t.sub)}`;
+ if(n(Q.disc)>0)s+=`\nبعد خصم ${Q.disc}%: ${egp(t.total)}`;
+ if(Q.notes)s+=`\n\n${Q.notes}`;
+ s+=`\n\nالعرض ساري لمدة ${S.set.valid} أيام، والأسعار مرتبطة بسعر الدولار (${fmt(r,2)} ج).`;
+ return s;
+}
+function buildPrint(){
+ const t=qTotals(),r=Q.rate||S.set.rate;
+ $('printArea').innerHTML=`<h2>${esc(S.set.name)}</h2><div>عرض سعر رقم ${esc(Q.no||'—')} · ${esc(Q.date)}</div><div>المريض: ${esc(Q.name)} ${Q.phone?' · '+esc(Q.phone):''}</div>
+ <table><thead><tr><th>الخدمة</th><th>السنة</th><th>العدد</th><th>السعر</th><th>الإجمالي</th></tr></thead><tbody>${Q.lines.map(l=>`<tr><td>${esc(l.name)}</td><td>${esc(l.tooth)}</td><td>${esc(l.qty)}</td><td>${egp(l.price)}</td><td>${egp(n(l.price)*n(l.qty))}</td></tr>`).join('')}</tbody></table>
+ <div>الإجمالي: ${egp(t.sub)}</div>${n(Q.disc)>0?`<div>خصم ${esc(Q.disc)}%</div>`:''}<h2 style="margin-top:8px">المطلوب: ${egp(t.total)}</h2>
+ ${Q.notes?`<p>${esc(Q.notes)}</p>`:''}<p>العرض ساري لمدة ${esc(S.set.valid)} أيام، والأسعار مرتبطة بسعر الدولار (${fmt(r,2)} ج).</p>`;
+}
+
+/* ---- service editor ---- */
+function openSvc(id){
+ const s=id?S.svcs.find(x=>x.id===id):{id:null,name:'',min:30,lab:0,labCur:'USD',mk:null,manualUSD:null,items:[]};
+ draft=JSON.parse(JSON.stringify(s));
+ $('dTitle').textContent=id?'تعديل خدمة':'خدمة جديدة';
+ $('dName').value=draft.name;$('dMin').value=draft.min;$('dLab').value=draft.lab;$('dLabCur').value=draft.labCur;
+ $('dMk').value=draft.mk??'';
+ $('dManual').value=draft.manualUSD!=null&&draft.manualUSD!==''?Math.round(n(draft.manualUSD)*n(S.set.rate)):'';
+ $('delBtn').style.display=id?'':'none';$('delConfirm').classList.remove('on');
+ renderDraft();$('ov').classList.add('on');$('dName').focus();
+}
+function readDraft(){
+ draft.name=$('dName').value.trim();draft.min=n($('dMin').value);draft.lab=n($('dLab').value);draft.labCur=$('dLabCur').value;
+ draft.mk=$('dMk').value===''?null:n($('dMk').value);
+ draft.manualUSD=$('dManual').value===''?null:n($('dManual').value)/n(S.set.rate);
+}
+function renderDraft(){
+ const opts=id=>S.mats.map(m=>`<option value="${esc(m.id)}"${m.id===id?' selected':''}>${esc(m.name)} (${esc(m.unit)})</option>`).join('');
+ $('dItems').innerHTML=draft.items.map((it,i)=>{const m=S.mats.find(x=>x.id===it.m);return `<tr data-i="${i}">
+  <td><select data-d="m" aria-label="الخامة">${opts(it.m)}</select></td>
+  <td><input data-d="q" type="number" step="any" min="0" value="${esc(it.q)}" aria-label="الكمية" style="width:90px"></td>
+  <td class="num">${fmt(m?matUnit(m)*n(it.q):0,1)} ج</td>
+  <td><button class="x" data-act="delItem" aria-label="حذف">✕</button></td></tr>`}).join('')||'<tr><td colspan="4" class="note">مفيش خامات لسه.</td></tr>';
+ renderDraftCalc();
+}
+function renderDraftCalc(){
+ const c=calc(draft);
+ const cells=[['خامات',c.mats],['معمل',c.lab],['وقت الكرسي',c.chair],['أجر الطبيب',c.doc],['التكلفة الكلية',c.cost],[`المقترح (+${fmt(c.mk)}%)`,c.suggested]];
+ $('dCalc').innerHTML=cells.map(([k,v])=>`<div><span>${k}</span><b class="num">${egp(v)}</b></div>`).join('')+
+  `<div class="p"><span>سعر البيع</span><b class="num">${egp(c.price)}</b><span class="num">ربح ${egp(c.profit)}</span></div>`;
+}
+function closeDlg(){$('ov').classList.remove('on');draft=null}
+
+/* ---- backup ---- */
+function importJSON(txt){
+ try{const d=JSON.parse(txt);if(!d||!d.set||!Array.isArray(d.svcs))throw 0;S=d;save();renderAll();toast('تم الاسترجاع')}catch(e){toast('البيانات دي مش صالحة')}
+}
+
+function renderAll(){renderHeader();renderServices();renderMaterials();renderSettings();renderQuote()}
+function touch(){S.sample=false;save();renderAll()}
+
+/* ---- events ---- */
+$('rate').addEventListener('input',e=>{const v=n(e.target.value);if(v>0){S.set.rate=v;save();renderServices();renderMaterials();renderSettings();renderQuote();if(draft)renderDraftCalc()}});
+$('svcSearch').addEventListener('input',renderServices);
+
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('[data-act]');if(!b)return;
+ const act=b.dataset.act,row=b.closest('[data-id]'),rid=row&&row.dataset.id;
+ const ii=b.closest('[data-i]');const idx=ii?+ii.dataset.i:-1;
+ switch(act){
+  case 'newSvc':openSvc(null);break;
+  case 'editSvc':openSvc(b.dataset.id);break;
+  case 'closeDlg':closeDlg();break;
+  case 'addItem':readDraft();if(!S.mats.length){toast('ضيف خامات الأول من تبويب الخامات');break}draft.items.push({m:S.mats[0].id,q:1});renderDraft();break;
+  case 'delItem':readDraft();draft.items.splice(idx,1);renderDraft();break;
+  case 'saveSvc':readDraft();if(!draft.name){toast('اكتب اسم الخدمة');$('dName').focus();break}
+   if(draft.id){S.svcs[S.svcs.findIndex(x=>x.id===draft.id)]=draft}else{draft.id=uid();S.svcs.push(draft)}
+   closeDlg();touch();toast('اتحفظت');break;
+  case 'askDelSvc':$('delConfirm').classList.add('on');break;
+  case 'noDel':$('delConfirm').classList.remove('on');break;
+  case 'delSvc':S.svcs=S.svcs.filter(x=>x.id!==draft.id);closeDlg();touch();toast('اتحذفت');break;
+  case 'newMat':S.mats.push({id:uid(),name:'خامة جديدة',unit:'وحدة',price:0,cur:'USD',qty:1});touch();
+   {const r=$('matRows').lastElementChild;r&&r.querySelector('input').select()}break;
+  case 'delMat':{const used=S.svcs.some(s=>s.items.some(it=>it.m===rid));if(used&&b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='مستخدمة! اضغط تاني';break}
+   S.mats=S.mats.filter(x=>x.id!==rid);S.svcs.forEach(s=>s.items=s.items.filter(it=>it.m!==rid));touch();break}
+  case 'newFix':S.fixed.push({id:uid(),name:'بند جديد',amt:0,cur:'EGP'});touch();{const r=$('fixRows').lastElementChild;r&&r.querySelector('input').select()}break;
+  case 'delFix':S.fixed=S.fixed.filter(x=>x.id!==rid);touch();break;
+  case 'addLine':{const s=S.svcs.find(x=>x.id===$('qSvc').value);if(!s)break;if(!Q.rate)Q.rate=S.set.rate;
+   Q.lines.push({s:s.id,name:s.name,tooth:$('qTooth').value.trim(),qty:Math.max(1,n($('qQty').value)),price:calc(s).price});$('qTooth').value='';$('qQty').value=1;renderQuote();break}
+  case 'delLine':Q.lines.splice(idx,1);renderQuote();break;
+  case 'saveQuote':if(!Q.lines.length){toast('العرض فاضي');break}
+   if(!Q.id){Q.id=uid();Q.no=S.qno++;S.quotes.push(JSON.parse(JSON.stringify(Q)))}else{S.quotes[S.quotes.findIndex(x=>x.id===Q.id)]=JSON.parse(JSON.stringify(Q))}
+   save();renderQuote();toast('العرض اتحفظ برقم '+Q.no);break;
+  case 'newQuote':Q=blankQuote();renderQuote();$('qName').focus();break;
+  case 'openQuote':{const q=S.quotes.find(x=>x.id===rid);if(q){Q=JSON.parse(JSON.stringify(q));renderQuote();scrollTo({top:0,behavior:'smooth'})}break}
+  case 'delQuote':if(b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='احذف؟';break}S.quotes=S.quotes.filter(x=>x.id!==rid);if(Q.id===rid)Q=blankQuote();save();renderQuote();break;
+  case 'copyQuote':if(!Q.lines.length){toast('العرض فاضي');break}try{await navigator.clipboard.writeText(quoteText());toast('اتنسخ، الصقه في الواتساب')}catch(err){toast('النسخ مش متاح هنا')}break;
+  case 'printQuote':if(!Q.lines.length){toast('العرض فاضي');break}buildPrint();try{window.print()}catch(err){}break;
+  case 'exportData':try{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S,null,1)],{type:'application/json'}));a.download='pricing-backup-'+today()+'.json';document.body.appendChild(a);a.click();a.remove();toast('لو التنزيل ماشتغلش استخدم "نسخ البيانات"')}catch(err){toast('استخدم "نسخ البيانات"')}break;
+  case 'copyData':try{await navigator.clipboard.writeText(JSON.stringify(S));toast('البيانات اتنسخت')}catch(err){$('importText').value=JSON.stringify(S);$('importText').select();toast('انسخ النص من المربع')}break;
+  case 'importPaste':importJSON($('importText').value);break;
+  case 'resetAll':if(b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='متأكد؟ كل حاجة هتتمسح. اضغط تاني';break}S=sample();Q=blankQuote();save();renderAll();b.dataset.sure='';b.textContent='مسح كل البيانات والرجوع للتجريبية';toast('رجعت للبيانات التجريبية');break;
+ }
+});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&$('ov').classList.contains('on'))closeDlg();
+ if(e.key==='Enter'&&e.target.matches('.svc'))openSvc(e.target.dataset.id);
+});
+$('ov').addEventListener('click',e=>{if(e.target===$('ov'))closeDlg()});
+
+$('matRows').addEventListener('change',e=>{const f=e.target.dataset.f,id=e.target.closest('tr').dataset.id,m=S.mats.find(x=>x.id===id);if(!m||!f)return;m[f]=['price','qty'].includes(f)?n(e.target.value):e.target.value;touch()});
+$('fixRows').addEventListener('change',e=>{const f=e.target.dataset.f,id=e.target.closest('tr').dataset.id,x=S.fixed.find(y=>y.id===id);if(!x||!f)return;x[f]=f==='amt'?n(e.target.value):e.target.value;touch()});
+const smap={sName:'name',sChairs:'chairs',sDays:'days',sHours:'hours',sUtil:'util',sDoc:'doc',sMarkup:'markup',sRound:'round',sValid:'valid'};
+for(const k in smap)$(k).addEventListener('change',e=>{S.set[smap[k]]=k==='sName'?e.target.value.trim():n(e.target.value);touch()});
+
+$('dItems').addEventListener('change',e=>{const d=e.target.dataset.d;if(!d)return;readDraft();const i=+e.target.closest('tr').dataset.i;draft.items[i][d]=d==='q'?n(e.target.value):e.target.value;renderDraft()});
+['dMin','dLab','dLabCur','dMk','dManual'].forEach(k=>$(k).addEventListener('input',()=>{readDraft();renderDraftCalc()}));
+
+$('qLines').addEventListener('change',e=>{const f=e.target.dataset.q;if(!f)return;const i=+e.target.closest('tr').dataset.i;Q.lines[i][f]=f==='tooth'?e.target.value:n(e.target.value);renderQuote()});
+[['qName','name'],['qPhone','phone'],['qNotes','notes']].forEach(([k,f])=>$(k).addEventListener('input',e=>{Q[f]=e.target.value}));
+$('qDate').addEventListener('change',e=>{Q.date=e.target.value});
+$('qDisc').addEventListener('input',e=>{Q.disc=Math.min(100,Math.max(0,n(e.target.value)));const t=qTotals();$('qTotal').textContent=egp(t.total)});
+$('qDisc').addEventListener('change',renderQuote);
+$('importFile').addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;f.text().then(importJSON);e.target.value=''});
+
+route();renderAll();
+}
+</script>
+</body>
+</html>

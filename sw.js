@@ -1,6 +1,6 @@
 // Offline support for the clinic inventory app.
 // Bump VERSION whenever index.html changes so phones and PCs pick up the update.
-const VERSION = 'clinic-inv-v13';
+const VERSION = 'clinic-inv-v14';
 const SHELL = ['./', './index.html', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
   './icons/apple-touch-icon.png', './icons/favicon.png'];
@@ -17,6 +17,7 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;          // cloud sync, AI, CDN: always live network
+  if (url.pathname.includes('/pricing/')) return;          // pricing app lives in its own folder: never cache it as the inventory page
   if (req.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('/')) {
     // network first so updates arrive; fall back to cache when offline
     e.respondWith(fetch(req).then(r => { const cp = r.clone(); caches.open(VERSION).then(c => c.put('./index.html', cp)); return r; })
