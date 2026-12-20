@@ -1569,6 +1569,12 @@ async function syncToGoogleDriveNow(showToast = false, keepAlive = false) {
 }
 
 function getGDriveSyncStatusHint() {
+  const perm = (typeof gdWorker === 'function' && gdWorker() && lsGet('clinic_gd_connected'))
+    ? (lsGet('clinic_gd_rt') ? '🟢 ربط دائم (مش هيفصل) · ' : '🟡 ربط مؤقت — اضغط «مزامنة مع Google Drive الآن» مرة لتفعيل الربط الدائم · ')
+    : '';
+  return perm + getGDriveSyncStatusHintBase();
+}
+function getGDriveSyncStatusHintBase() {
   const lastSync = lsGet('clinic_gdrive_last_synced') || lsGet('clinic_cloud_last_synced');
   if (lastSync) {
     const d = new Date(parseInt(lastSync, 10));
@@ -6335,8 +6341,8 @@ function openSettingsSheet(){
       const btn = $('btnSyncGoogleDriveNow');
       btn.disabled = true;
       btn.innerHTML = '⏳ جاري المزامنة...';
-      if (GOOGLE_CLIENT_ID && !(gdToken && Date.now() < gdExpires)) {
-        // first use or expired: this tap is the user gesture Google needs for its sign-in window
+      if (GOOGLE_CLIENT_ID && (!(gdToken && Date.now() < gdExpires) || (gdWorker() && !lsGet('clinic_gd_rt')))) {
+        // first use, expired, or permanent link not set up yet: this tap is the user gesture Google needs for its sign-in window
         try {
           await gdRequestToken(lsGet('clinic_gd_connected') ? '' : 'consent');
           setCloudSyncProvider('gdrive');
