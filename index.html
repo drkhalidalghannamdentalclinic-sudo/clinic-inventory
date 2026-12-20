@@ -893,6 +893,73 @@ function rememberAlias(name, id){
   }
 }
 
+/* ---------- Audit log + invoice stock helpers ---------- */
+let auditLog = [];
+let auditApplying = false, qtySnap = {};
+function fixCompName(n){   // snap a detected company name to an existing company when they are clearly the same
+  n = String(n || '').trim(); if(!n) return '';
+  const k = normAr(n).replace(/\s+/g, ' ').trim();
+  const hit = (companiesList || []).find(c => { const q = normAr(c).replace(/\s+/g, ' ').trim(); return q === k || (q.length >= 4 && k.length >= 4 && (q.includes(k) || k.includes(q))); });
+  return hit || n;
+}
+function totalQtyOf(id){ const e = entries[id]; if(!e || !Array.isArray(e.b)) return 0; return Math.round(e.b.reduce((a, x) => a + (Number(parseQty(x.q)) || 0), 0) * 100) / 100; }
+function qtySnapRefresh(){ qtySnap = {}; Object.keys(entries).forEach(id => { qtySnap[id] = totalQtyOf(id); }); }
+function logAudit(kind, text){
+  auditLog.unshift({ id: Date.now() + '_' + Math.random().toString(36).slice(2, 6), t: Date.now(), staff: (currentSession && currentSession.staff) || 'غير محدد', kind, text });
+  if(auditLog.length > 600) auditLog.length = 600;
+  lsSet('clinic_audit_log', JSON.stringify(auditLog), true);
+  lsSet('clinic_local_updated_at', String(Date.now())); cloudDirty = true;
+  try{ triggerCloudSyncDebounced(); }catch(e){}
+}
+function auditQtyDiff(){
+  if(auditApplying) return;
+  const items = new Map(getAllItems().map(i => [String(i.id), i]));
+  const diffs = [];
+  Object.keys(entries).forEach(id => {
+    const n = totalQtyOf(id), o = qtySnap[id];
+    if(o === undefined){ qtySnap[id] = n; if(n) diffs.push([id, 0, n]); return; }
+    if(n !== o){ qtySnap[id] = n; diffs.push([id, o, n]); }
+  });
+  if(!diffs.length) return;
+  if(diffs.length > 12){ logAudit('qty', 'تعديل كميات ' + diffs.length + ' صنف دفعة واحدة'); return; }
+  diffs.forEach(([id, o, n]) => { const it = items.get(id); logAudit('qty', 'كمية «' + (it ? getItemName(it) : id) + '»: ' + o + ' ← ' + n); });
+}
+// what an invoice added to (or took from) the stock: [{id, q}]  (q is signed)
+function invoicePlan(inv){
+  if(Array.isArray(inv.applied)) return inv.applied.map(a => ({ id: a.id, q: Number(a.q) || 0 }));
+  const out = [];   // old invoices (before this feature): best effort from names
+  const sign = inv.type === 'return' ? -1 : 1;
+  (inv.items || []).forEach(it => {
+    const q = Number(it.qty) || 0; if(q <= 0) return;
+    let id = it.matchedItemId;
+    if(id == null){ const r = resolveInvoiceItem(it.name || ''); if(r.id != null && (r.level === 'high' || r.level === 'alias')) id = r.id; }
+    if(id != null) out.push({ id, q: sign * q });
+  });
+  return out;
+}
+function revertInvoiceStock(inv){
+  invoicePlan(inv).forEach(p => {
+    const en = entries[p.id]; if(!en || !Array.isArray(en.b) || !en.b.length) return;
+    const cur = parseQty(en.b[0].q) || 0;
+    en.b[0].q = Math.max(0, Math.round((cur - p.q) * 100) / 100); en.ts = Date.now();
+  });
+}
+function auditTime(t){ const d = new Date(t); return d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }); }
+function openAuditLogModal(filterKind){
+  const kinds = { all: 'الكل', invoice: '🧾 الفواتير', payment: '💵 المدفوعات', qty: '📦 الكميات', item: '🏷️ الأصناف' };
+  const fk = filterKind || 'all';
+  const rows = auditLog.filter(x => fk === 'all' || x.kind === fk).slice(0, 250);
+  const icon = { invoice: '🧾', payment: '💵', qty: '📦', item: '🏷️' };
+  let h = `<h2 id="mTitle">📜 سجل التعديلات</h2><p class="hint">مين غيّر إيه ومتى (آخر ${rows.length} حركة)</p>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${Object.keys(kinds).map(k => `<button type="button" class="btn small ${k === fk ? 'primary' : 'ghost'} aud-f" data-k="${k}">${kinds[k]}</button>`).join('')}</div>
+    <div style="max-height:60vh;overflow-y:auto;border:1px solid var(--line);border-radius:10px">
+    ${rows.length ? rows.map(x => `<div style="padding:8px 12px;border-bottom:1px solid var(--line);font-size:.85rem"><div style="font-weight:700">${icon[x.kind] || '•'} ${esc(x.text)}</div><div style="color:var(--muted);font-size:.74rem;margin-top:2px">👤 ${esc(x.staff)} · ${auditTime(x.t)}</div></div>`).join('') : '<div style="padding:24px;text-align:center;color:var(--muted)">لا توجد حركات مسجلة بعد</div>'}
+    </div><div class="actions"><button class="btn primary" id="audClose" type="button">تم</button></div>`;
+  $('sheet').className = 'sheet'; $('sheet').innerHTML = h; $('scrim').classList.add('open');
+  $('audClose').onclick = closeSheet;
+  $('sheet').querySelectorAll('.aud-f').forEach(b => b.onclick = () => openAuditLogModal(b.dataset.k));
+}
+
 /* ---------- Live Cloud Sync Engine ---------- */
 const DEFAULT_CLOUD_SYNC_KEY = 'dedfaed';
 
@@ -1218,6 +1285,7 @@ async function pushClinicDataToCloud(showToast = false, keepAlive = false) {
     companiesList: companiesList || [],
     itemCompanies: itemCompanies || {},
     itemAliases: itemAliases || {},
+    auditLog: (auditLog || []).slice(0, 300),
     placedOrders: placedOrders || {},
     companyInvoices: (companyInvoices || []).map(ImgStore.noImg),
     companyPayments: companyPayments || [],
@@ -1362,6 +1430,9 @@ async function pullClinicDataFromCloud(silent = false) {
 
 function applyCloudData(data) {
   if (!data || typeof data !== 'object') return;
+  auditApplying = true; try{ return applyCloudDataInner(data); } finally{ auditApplying = false; qtySnapRefresh(); }
+}
+function applyCloudDataInner(data) {
   const prevImgs = new Map();   // photos live only on this device: re-attach them after taking remote data
   Object.keys(entries).forEach(id => { if(entries[id] && entries[id].img && entries[id].img !== '__NONE__') prevImgs.set('e:'+id, entries[id].img); });
   customItems.forEach(c => { if(c && c.img && c.img !== '__NONE__') prevImgs.set('c:'+c.id, c.img); });
@@ -1371,6 +1442,7 @@ function applyCloudData(data) {
   if (data.postponedItems && typeof data.postponedItems === 'object') postponedItems = data.postponedItems;
   if (Array.isArray(data.companiesList) && data.companiesList.length) companiesList = data.companiesList;
   if (data.itemCompanies && typeof data.itemCompanies === 'object') itemCompanies = data.itemCompanies;
+  if (Array.isArray(data.auditLog)) { const seen = new Set(auditLog.map(x => x.id)); data.auditLog.forEach(x => { if(x && x.id && !seen.has(x.id)){ auditLog.push(x); seen.add(x.id); } }); auditLog.sort((a, b) => b.t - a.t); if(auditLog.length > 600) auditLog.length = 600; }
   if (data.itemAliases && typeof data.itemAliases === 'object') { itemAliases = Object.assign({}, itemAliases, data.itemAliases); try{ lsSet('clinic_item_aliases', JSON.stringify(itemAliases), true); }catch(e){} }
   if (data.placedOrders && typeof data.placedOrders === 'object') placedOrders = data.placedOrders;
   if (Array.isArray(data.companyInvoices)) companyInvoices = data.companyInvoices;
@@ -1689,6 +1761,7 @@ function loadLocal(){
   }catch(e){}
   try{ const ic = lsGet('clinic_item_companies'); if(ic) itemCompanies = JSON.parse(ic) || {}; }catch(e){ itemCompanies = {}; }
   try{ const ia = lsGet('clinic_item_aliases'); if(ia) itemAliases = JSON.parse(ia) || {}; }catch(e){ itemAliases = {}; }
+  try{ const al = lsGet('clinic_audit_log'); if(al) auditLog = JSON.parse(al) || []; }catch(e){ auditLog = []; }
   
   // placed orders (with backward-compat migration from legacy clinic_order_status)
   try{
@@ -1731,6 +1804,7 @@ function loadLocal(){
   }catch(e){}
 }
 function saveLocal(skipCloud = false){
+  try{ auditQtyDiff(); }catch(e){}
   ImgStore.sync();
   lsSet('clinic_inv_v1', JSON.stringify(ImgStore.lsEntries()), true) || lsSet('clinic_inv_v1', JSON.stringify(ImgStore.lsEntries(true)));
   lsSet('clinic_custom_items', JSON.stringify(ImgStore.lsCustom()), true) || lsSet('clinic_custom_items', JSON.stringify(ImgStore.lsCustom(true)));
@@ -1738,6 +1812,7 @@ function saveLocal(skipCloud = false){
   lsSet('clinic_companies', JSON.stringify(companiesList));
   lsSet('clinic_item_companies', JSON.stringify(itemCompanies));
   lsSet('clinic_item_aliases', JSON.stringify(itemAliases));
+  lsSet('clinic_audit_log', JSON.stringify(auditLog), true);
   lsSet('clinic_placed_orders', JSON.stringify(placedOrders));
   lsSet('clinic_company_invoices', JSON.stringify(ImgStore.lsInvoices()), true) || lsSet('clinic_company_invoices', JSON.stringify(ImgStore.lsInvoices(true)));
   lsSet('clinic_company_payments', JSON.stringify(companyPayments));
@@ -3724,14 +3799,15 @@ async function analyzeInvoiceWithGeminiAI(dataUrl, progressCb){
   const promptText = `أنت خبير فحص وقراءة فواتير ومشتريات الصيدليات ومستلزمات العيادات الطبية وطب الأسنان.
 حلل صورة الفاتورة المرفقة بدقة بصرية متناهية واستخرج جميع البيانات المكتوبة.
 استخرج:
-1. اسم المكان أو الصيدلية أو الشركة الموردة في رأس الفاتورة (مثلاً: صيدلية فهمي).
+1. اسم المكان أو الصيدلية أو الشركة الموردة كما هو مكتوب في رأس الفاتورة (مثلاً: صيدلية فهمي). إن لم يكن الاسم مكتوباً بوضوح في الفاتورة فاترك companyName نصاً فارغاً "" ولا تخمّن ولا تخترع اسماً.
 2. رقم الفاتورة وتاريخها ووقتها واسم الكاشير/المستخدم إن وجد.
 3. تفاصيل جدول الأصناف: اسم كل صنف بدقة، الكمية (العبوة المشتراة)، سعر الوحدة، وإجمالي الصنف.
 4. الإجمالي العام والخصم والصافي النهائي.
 
 أعد النتيجة فقط وحصراً بصيغة JSON صالح (valid JSON) بدون أي كود markdown وبدون أي تعليق إضافي، بالهيكل التالي تماماً:
 {
-  "companyName": "اسم الصيدلية أو الشركة",
+  "companyName": "اسم الصيدلية أو الشركة (فارغ إن لم يكن مكتوباً)",
+  "isReturn": false,
   "invoiceNumber": "رقم الفاتورة",
   "date": "YYYY-MM-DD",
   "time": "HH:MM",
@@ -4158,7 +4234,7 @@ function parseInvoiceTextSmart(input){
   if(!input) return { detectedComp: '', detectedDate: getTodayIso(), detectedInvNum: '', detectedType: 'purchase', items: [] };
 
   if(typeof input === 'object' && !Array.isArray(input)){
-    const comp = (input.companyName || '').trim() || 'صيدلية / مورد';
+    const comp = fixCompName((input.companyName || '').trim());
     const invNum = (input.invoiceNumber || '').trim();
     let date = input.date || getTodayIso();
     if(date){
@@ -4190,7 +4266,7 @@ function parseInvoiceTextSmart(input){
       detectedComp: comp,
       detectedDate: date,
       detectedInvNum: invNum,
-      detectedType: 'purchase',
+      detectedType: input.isReturn ? 'return' : 'purchase',
       items
     };
   }
@@ -4264,9 +4340,9 @@ function parseInvoiceTextSmart(input){
   });
 
   return {
-    detectedComp: detectedComp || (companiesList[0] || 'مورد جديد'),
+    detectedComp: fixCompName(detectedComp || ''),
     detectedDate: detectedDate || getTodayIso(),
-    detectedInvNum: detectedInvNum || ('INV-' + Date.now().toString().slice(-6)),
+    detectedInvNum: detectedInvNum || '',
     detectedType: 'purchase',
     items: items.length ? items : [{ name: '', qty: 1, unitPrice: 0, total: 0, matchedItemId: null }]
   };
@@ -4348,20 +4424,24 @@ function compareInvoiceWithOrder(compName, invoiceItems){
   };
 }
 
-function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
+function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null, editInv = null){
   let curComp = preselectedComp || '';
   let curDate = getTodayIso();
   let curInvNum = '';
   let curType = 'purchase';
   let curNotes = '';
   let curImg = '';
+  if(editInv){ curComp = editInv.comp || ''; curDate = editInv.date || curDate; curInvNum = editInv.invNumber || ''; curType = editInv.type || 'purchase'; curNotes = editInv.notes || ''; curImg = editInv.img || ''; }
   let zoom = 1;
   let ocrRunning = false;
   let ocrProgressText = '';
   let showPasteBox = false;
 
   let curItems = [];
-  if(preloadedItems && Array.isArray(preloadedItems) && preloadedItems.length > 0){
+  if(editInv && Array.isArray(editInv.items)){
+    curItems = editInv.items.map(x => ({ name: x.name || '', qty: x.qty, unitPrice: x.unitPrice, total: x.total, matchedItemId: x.matchedItemId == null ? null : x.matchedItemId }));
+    if(!curItems.length) curItems.push({ name: '', matchedItemId: null, qty: 1, unitPrice: 0, total: 0 });
+  } else if(preloadedItems && Array.isArray(preloadedItems) && preloadedItems.length > 0){
     curItems = preloadedItems.map(x => ({
       name: getItemName(x.it),
       matchedItemId: x.it.id,
@@ -4371,6 +4451,12 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
     }));
   }
 
+  function invCompHintHtml(c){
+    c = (c || '').trim();
+    if(!c) return '<span style="color:var(--bad,#c0392b)">⚠️ اسم الشركة مش واضح في الفاتورة — اكتبه أو اختاره من القايمة</span>';
+    if(companiesList.includes(c)) return '<span style="color:var(--ok,#1a7f4b)">✓ شركة مسجلة</span>';
+    return '<span style="color:#c77700">🆕 شركة جديدة — هتتضاف للقايمة عند الاعتماد</span>';
+  }
   // ----- smart matching of invoice names to catalog items -----
   function invEnsureMatch(it){
     if(it.manual) return;
@@ -4498,10 +4584,12 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
         <div>
           <!-- Extracted Header Info Card -->
           <div style="background:var(--surface);border:1.5px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px">
-            <div style="display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:10px;align-items:center">
+            <div style="display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:10px;align-items:start">
               <div>
-                <label style="font-size:.76rem;font-weight:800;color:var(--muted);display:block;margin-bottom:2px">🏢 المورد / الشركة (مستخرج تلقائياً):</label>
-                <input type="text" id="invCompInput" class="txt" value="${esc(curComp)}" placeholder="اسم المورد أو الصيدلية..." style="width:100%;font-size:.92rem;font-weight:800;padding:6px 10px;border-radius:8px;border:1.5px solid var(--line);background:var(--bg)">
+                <label style="font-size:.76rem;font-weight:800;color:var(--muted);display:block;margin-bottom:2px">🏢 المورد / الشركة:</label>
+                <input type="text" id="invCompInput" list="invCompList" class="txt" value="${esc(curComp)}" placeholder="اكتب أو اختر الشركة..." style="width:100%;font-size:.92rem;font-weight:800;padding:6px 10px;border-radius:8px;border:2px solid ${!curComp.trim() ? 'var(--bad, #c0392b)' : 'var(--line)'};background:var(--bg)">
+                <datalist id="invCompList">${companiesList.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+                <div id="invCompHint" style="font-size:.72rem;font-weight:700;margin-top:3px">${invCompHintHtml(curComp)}</div>
               </div>
               <div>
                 <label style="font-size:.76rem;font-weight:800;color:var(--muted);display:block;margin-bottom:2px">📅 التاريخ:</label>
@@ -4509,8 +4597,13 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
               </div>
               <div>
                 <label style="font-size:.76rem;font-weight:800;color:var(--muted);display:block;margin-bottom:2px">🧾 رقم الفاتورة:</label>
-                <input type="text" id="invNumInput" class="txt" value="${esc(curInvNum)}" placeholder="رقم الفاتورة..." style="width:100%;font-size:.86rem;padding:6px 8px;border-radius:8px;border:1.5px solid var(--line);background:var(--bg)">
+                <input type="text" id="invNumInput" class="txt" value="${esc(curInvNum)}" placeholder="اتركه فاضي لرقم تلقائي" style="width:100%;font-size:.86rem;padding:6px 8px;border-radius:8px;border:1.5px solid var(--line);background:var(--bg)">
               </div>
+            </div>
+            <div style="display:flex;gap:10px;margin-top:8px;align-items:center;flex-wrap:wrap">
+              <label style="font-size:.76rem;font-weight:800;color:var(--muted)">النوع:</label>
+              <select id="invTypeSel" class="txt" style="padding:5px 8px;border-radius:8px;font-size:.84rem"><option value="purchase" ${curType !== 'return' ? 'selected' : ''}>🛒 شراء (الكمية تتضاف للمخزون)</option><option value="return" ${curType === 'return' ? 'selected' : ''}>↩️ مرتجع (الكمية تتخصم من المخزون)</option></select>
+              <input type="text" id="invNotesInput" class="txt" value="${esc(curNotes)}" placeholder="ملاحظات (اختياري)" style="flex:1;min-width:140px;font-size:.84rem;padding:5px 8px;border-radius:8px;border:1.5px solid var(--line);background:var(--bg)">
             </div>
           </div>
 
@@ -4629,7 +4722,8 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
         const txt = $('txtManualPaste')?.value?.trim();
         if(!txt){ toast('يرجى لصق النص أولاً'); return; }
         const parsed = parseInvoiceTextSmart(txt);
-        if(parsed.detectedComp) curComp = parsed.detectedComp;
+        curComp = parsed.detectedComp || curComp;
+        if(parsed.detectedType) curType = parsed.detectedType;
         if(parsed.detectedDate) curDate = parsed.detectedDate;
         if(parsed.detectedInvNum) curInvNum = parsed.detectedInvNum;
         if(parsed.items && parsed.items.length) curItems = parsed.items;
@@ -4673,7 +4767,8 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
           }
         } else if(result){
           const parsed = parseInvoiceTextSmart(result);
-          if(parsed.detectedComp) curComp = parsed.detectedComp;
+          curComp = parsed.detectedComp || curComp;
+          if(parsed.detectedType) curType = parsed.detectedType;
           if(parsed.detectedDate) curDate = parsed.detectedDate;
           if(parsed.detectedInvNum) curInvNum = parsed.detectedInvNum;
           if(parsed.items && parsed.items.length) curItems = parsed.items;
@@ -4710,7 +4805,9 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
     }
 
     // Metadata changes
-    if($('invCompInput')) $('invCompInput').oninput = (e) => { curComp = e.target.value; };
+    if($('invCompInput')) $('invCompInput').oninput = (e) => { curComp = e.target.value; const hnt = $('invCompHint'); if(hnt) hnt.innerHTML = invCompHintHtml(curComp); e.target.style.borderColor = curComp.trim() ? 'var(--line)' : 'var(--bad, #c0392b)'; };
+    if($('invTypeSel')) $('invTypeSel').onchange = (e) => { curType = e.target.value; };
+    if($('invNotesInput')) $('invNotesInput').oninput = (e) => { curNotes = e.target.value; };
     if($('invDateInput')) $('invDateInput').onchange = (e) => { curDate = e.target.value; };
     if($('invNumInput')) $('invNumInput').oninput = (e) => { curInvNum = e.target.value; };
 
@@ -4789,25 +4886,50 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
       if(saveBtn) saveBtn.innerHTML = `✅ اعتماد الفاتورة وتحديث المخزون والحسابات فوراً (${sum.toLocaleString()} ج.م)`;
     }
 
-    // Save invoice
+    // Save invoice (with a review step so nothing wrong is saved silently)
     $('btnSaveInvoice').onclick = () => {
-      const finalComp = (curComp || '').trim() || 'صيدلية / مورد عام';
-      addCompany(finalComp); // Auto add company so it has a dedicated page
-
+      const finalComp = (curComp || '').trim();
+      if(!finalComp){
+        toast('⚠️ اكتب أو اختر اسم الشركة الأول — مش واضح في الفاتورة');
+        const ci = $('invCompInput'); if(ci){ ci.focus(); ci.style.borderColor = 'var(--bad, #c0392b)'; }
+        return;
+      }
       const validItems = curItems.filter(x => (x.name && x.name.trim()) || (x.qty && x.qty > 0));
       if(!validItems.length){
         toast('يرجى إضافة صنف واحد على الأقل في الفاتورة');
         return;
       }
-
-      const invId = 'inv_' + Date.now();
-      const finalInvNumber = curInvNum.trim() || ('INV-' + Date.now().toString().slice(-6));
-      let totalAmount = 0;
+      const allIt = getAllItems();
+      let nExisting = 0, nNew = 0, nMaybe = 0, nZero = 0, totalAmount = 0;
       validItems.forEach(it => {
+        invEnsureMatch(it);
         it.total = Math.round(((Number(it.qty) || 0) * (Number(it.unitPrice) || 0)) * 100) / 100;
         totalAmount += it.total;
+        if(!(Number(it.qty) > 0)) nZero++;
+        if(it.matchedItemId != null && allIt.some(x => x.id === it.matchedItemId)){ nExisting++; if(it.matchLevel === 'maybe' && !it.manual) nMaybe++; } else nNew++;
       });
       totalAmount = Math.round(totalAmount * 100) / 100;
+      const isRet = curType === 'return';
+      const msg = (editInv ? '✏️ تعديل فاتورة — مراجعة قبل الحفظ\n\n' : '🔎 مراجعة قبل الاعتماد\n\n') +
+        '🏢 الشركة: ' + finalComp + (companiesList.includes(finalComp) ? '' : '  (⚠️ جديدة هتتضاف)') + '\n' +
+        '📅 التاريخ: ' + curDate + '     🧾 رقم: ' + (curInvNum.trim() || 'تلقائي') + '\n' +
+        'النوع: ' + (isRet ? 'مرتجع ↩️ (هيتخصم من المخزون)' : 'شراء 🛒 (هيتضاف للمخزون)') + '\n\n' +
+        '📦 ' + validItems.length + ' صنف:\n' +
+        '   • ' + nExisting + ' على أصناف موجودة في المخزن\n' +
+        '   • ' + nNew + ' أصناف جديدة هتتسجل' + '\n' +
+        (nMaybe ? '   • ⚠️ ' + nMaybe + ' مطابقة غير مؤكدة (برتقالي) — اتأكد منها\n' : '') +
+        (nZero ? '   • ⚠️ ' + nZero + ' صنف كميته صفر\n' : '') +
+        '\n💰 الإجمالي: ' + totalAmount.toLocaleString() + ' ج.م\n\n' +
+        (editInv ? 'الكميات القديمة للفاتورة هتتشال من المخزون وتتحسب الجديدة.\n\n' : '') +
+        'البيانات صحيحة؟ (موافق = اعتماد، إلغاء = ارجع وعدّل)';
+      if(!confirm(msg)) return;
+
+      addCompany(finalComp); // Auto add company so it has a dedicated page
+
+      const invId = editInv ? editInv.id : ('inv_' + Date.now());
+      const finalInvNumber = curInvNum.trim() || (editInv && editInv.invNumber) || ('INV-' + Date.now().toString().slice(-6));
+
+      if(editInv) revertInvoiceStock(editInv);   // take the old quantities back before applying the corrected ones
 
       const cleanItems = validItems.map(x => ({ name: x.name, qty: x.qty, unitPrice: x.unitPrice, total: x.total, matchedItemId: x.matchedItemId == null ? null : x.matchedItemId }));
       const newInvoice = {
@@ -4823,17 +4945,21 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
         total: totalAmount,
         notes: curNotes.trim(),
         img: curImg || '',
-        createdAt: Date.now(),
-        staff: currentSession?.staff || 'غير محدد'
+        createdAt: editInv ? (editInv.createdAt || Date.now()) : Date.now(),
+        staff: editInv ? (editInv.staff || currentSession?.staff || 'غير محدد') : (currentSession?.staff || 'غير محدد'),
+        applied: []
       };
+      if(editInv){ newInvoice.editedAt = Date.now(); newInvoice.editedBy = currentSession?.staff || 'غير محدد'; }
 
-      // Add to company ledger
-      companyInvoices.unshift(newInvoice);
+      // Add to company ledger (an edit keeps the invoice's place in the list)
+      if(editInv){
+        const ix = companyInvoices.findIndex(x => x.id === editInv.id);
+        if(ix >= 0) companyInvoices[ix] = newInvoice; else companyInvoices.unshift(newInvoice);
+      } else companyInvoices.unshift(newInvoice);
 
       // Update Inventory
-      const allIt = getAllItems();
-      validItems.forEach(item => {
-        invEnsureMatch(item);
+      const sign = isRet ? -1 : 1;
+      validItems.forEach((item, vi) => {
         const matched = item.matchedItemId != null ? allIt.find(it => it.id === item.matchedItemId) : null;
         if(matched && normAr(getItemName(matched)).trim() !== normAr(item.name).trim()) rememberAlias(item.name, matched.id);
 
@@ -4853,6 +4979,8 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
             at: Date.now()
           };
           customItems.push(newItem);
+          cleanItems[vi].matchedItemId = targetId;
+          logAudit('item', 'صنف جديد «' + newItem.n + '» اتسجل من فاتورة ' + finalComp);
         }
 
         if(targetId && q > 0){
@@ -4860,16 +4988,20 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
           const en = entries[targetId];
           if(!en.ad) en.ad = en.ts || Date.now();
           en.ts = Date.now();
+          const before = en.b && en.b.length > 0 ? (parseQty(en.b[0].q) || 0) : 0;
+          const after = Math.max(0, Math.round((before + sign * q) * 100) / 100);
           if(en.b && en.b.length > 0){
-            const curQ = parseQty(en.b[0].q) || 0;
-            en.b[0].q = Math.round((curQ + q) * 100) / 100;
+            en.b[0].q = after;
           } else {
-            en.b = [{ e: new Date().toISOString().slice(0, 7), q: q }];
+            en.b = [{ e: new Date().toISOString().slice(0, 7), q: after }];
           }
+          newInvoice.applied.push({ id: targetId, q: Math.round((after - before) * 100) / 100 });
           en.r = '';
-          if(isPostponed(targetId)) unpostponeItem(targetId);
+          if(!isRet && isPostponed(targetId)) unpostponeItem(targetId);
         }
       });
+      logAudit('invoice', (editInv ? 'تعديل فاتورة ' : (isRet ? 'مرتجع جديد ' : 'فاتورة جديدة ')) + finalInvNumber + ' — ' + finalComp + ' — ' + validItems.length + ' صنف — ' + totalAmount.toLocaleString() + ' ج.م');
+      qtySnapRefresh();   // already logged as an invoice, don't repeat per-item quantity lines
 
       // Update placed orders for this company if any
       if(placedOrders[finalComp] && Array.isArray(placedOrders[finalComp].itemIds)){
@@ -4884,7 +5016,7 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
       checkOrderOverdueReminder();
       checkEndOfMonthReminder(false);
 
-      toast(`🎉 تم اعتماد فاتورة «${finalComp}» بمبلغ ${totalAmount.toLocaleString()} ج.م وتحديث المخزون والحسابات بنجاح!`);
+      toast(`🎉 تم ${editInv ? 'حفظ تعديل' : 'اعتماد'} فاتورة «${finalComp}» بمبلغ ${totalAmount.toLocaleString()} ج.م وتحديث المخزون والحسابات بنجاح!`);
     };
   }
 
@@ -5058,7 +5190,7 @@ function openCompanyLedgerModal(selectedComp = null){
                     <th style="text-align:center">المبلغ</th>
                     <th style="text-align:center">صورة الفاتورة</th>
                     <th>المسؤول</th>
-                    <th style="text-align:center">حذف</th>
+                    <th style="text-align:center">إجراءات</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -5085,8 +5217,9 @@ function openCompanyLedgerModal(selectedComp = null){
                           ${isDataImg(inv.img) ? `<button type="button" class="btn small ghost btn-view-inv-photo" data-id="${inv.id}" style="padding:2px 8px;font-size:.76rem">📷 عرض الصورة</button>` : '<span style="color:var(--muted);font-size:.76rem">بدون صورة</span>'}
                         </td>
                         <td style="font-size:.8rem;color:var(--muted)">${esc(inv.staff || 'غير محدد')}</td>
-                        <td style="text-align:center">
-                          <button type="button" class="xbtn btn-del-invoice" data-id="${inv.id}" title="حذف الفاتورة" style="color:var(--bad)">×</button>
+                        <td style="text-align:center;white-space:nowrap">
+                          <button type="button" class="btn small ghost btn-edit-invoice" data-id="${inv.id}" title="تعديل الفاتورة" style="padding:2px 8px;font-size:.78rem">✏️ تعديل</button>
+                          <button type="button" class="btn small ghost btn-del-invoice" data-id="${inv.id}" title="حذف الفاتورة" style="padding:2px 8px;font-size:.78rem;color:var(--bad)">🗑️ حذف</button>
                         </td>
                       </tr>
                     `;
@@ -5109,7 +5242,7 @@ function openCompanyLedgerModal(selectedComp = null){
                     <th>رقم المرجع / الإيصال</th>
                     <th>ملاحظات</th>
                     <th>المسؤول</th>
-                    <th style="text-align:center">حذف</th>
+                    <th style="text-align:center">إجراءات</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -5127,6 +5260,7 @@ function openCompanyLedgerModal(selectedComp = null){
                         <td style="font-size:.8rem;color:var(--muted)">${esc(pay.notes || '—')}</td>
                         <td style="font-size:.8rem;color:var(--muted)">${esc(pay.staff || 'غير محدد')}</td>
                         <td style="text-align:center">
+                          <button type="button" class="btn small ghost btn-edit-payment" data-id="${pay.id}" title="تعديل السداد" style="padding:2px 8px;font-size:.78rem">✏️</button>
                           <button type="button" class="xbtn btn-del-payment" data-id="${pay.id}" title="حذف السداد" style="color:var(--bad)">×</button>
                         </td>
                       </tr>
@@ -5245,20 +5379,48 @@ function openCompanyLedgerModal(selectedComp = null){
       };
     });
 
+    sheet.querySelectorAll('.btn-edit-invoice').forEach(btn => {
+      btn.onclick = () => {
+        const inv = companyInvoices.find(x => x.id === btn.dataset.id);
+        if(inv) openInvoiceUploadModal(inv.comp, null, inv);
+      };
+    });
+
     sheet.querySelectorAll('.btn-del-invoice').forEach(btn => {
       btn.onclick = () => {
-        if(!confirm('هل أنت متأكد من حذف هذه الفاتورة؟ (لن يؤثر ذلك على أعداد المخزون الحالية)')) return;
-        companyInvoices = companyInvoices.filter(x => x.id !== btn.dataset.id);
+        const inv = companyInvoices.find(x => x.id === btn.dataset.id);
+        if(!inv) return;
+        const plan = invoicePlan(inv);
+        const all = getAllItems();
+        const lines = plan.slice(0, 8).map(p => { const it = all.find(x => x.id === p.id); return '   • ' + (it ? getItemName(it) : p.id) + ': ' + (p.q > 0 ? '-' : '+') + Math.abs(p.q); }).join('\n');
+        if(!confirm('🗑️ حذف فاتورة ' + inv.invNumber + ' — ' + inv.comp + ' (' + (Number(inv.total) || 0).toLocaleString() + ' ج.م)؟\n\nالفاتورة هتتحذف من حساب الشركة.')) return;
+        let revert = false;
+        if(plan.length){
+          revert = confirm('📦 تتشال الكميات اللي الفاتورة دي ضافتها من المخزون؟\n\n' + lines + (plan.length > 8 ? '\n   … و' + (plan.length - 8) + ' أصناف تانية' : '') + '\n\nموافق = شيل الكميات من المخزون\nإلغاء = احذف الفاتورة بس وسيب المخزون زي ما هو');
+        }
+        if(revert) revertInvoiceStock(inv);
+        companyInvoices = companyInvoices.filter(x => x.id !== inv.id);
+        logAudit('invoice', 'حذف فاتورة ' + inv.invNumber + ' — ' + inv.comp + ' — ' + (Number(inv.total) || 0).toLocaleString() + ' ج.م' + (revert ? ' (واتشالت كمياتها من المخزون)' : ' (المخزون زي ما هو)'));
+        qtySnapRefresh();
         saveLocal();
         checkEndOfMonthReminder(false);
-        toast('تم حذف الفاتورة');
+        toast('تم حذف الفاتورة' + (revert ? ' وتعديل المخزون' : ''));
         renderLedger();
+      };
+    });
+
+    sheet.querySelectorAll('.btn-edit-payment').forEach(btn => {
+      btn.onclick = () => {
+        const pay = companyPayments.find(x => x.id === btn.dataset.id);
+        if(pay) openAddPaymentModal(pay.comp, 0, pay);
       };
     });
 
     sheet.querySelectorAll('.btn-del-payment').forEach(btn => {
       btn.onclick = () => {
         if(!confirm('هل أنت متأكد من حذف هذا السداد؟')) return;
+        const dp = companyPayments.find(x => x.id === btn.dataset.id);
+        if(dp) logAudit('payment', 'حذف سداد ' + (Number(dp.amount) || 0).toLocaleString() + ' ج.م — ' + dp.comp);
         companyPayments = companyPayments.filter(x => x.id !== btn.dataset.id);
         saveLocal();
         checkEndOfMonthReminder(false);
@@ -5271,10 +5433,10 @@ function openCompanyLedgerModal(selectedComp = null){
   renderLedger();
 }
 
-function openAddPaymentModal(compName, suggestedAmt = 0){
-  const cleanBal = suggestedAmt > 0 ? suggestedAmt : '';
+function openAddPaymentModal(compName, suggestedAmt = 0, editPay = null){
+  const cleanBal = editPay ? editPay.amount : (suggestedAmt > 0 ? suggestedAmt : '');
   let h = `
-    <h2 id="mTitle">💵 تسجيل دفعة / سداد لشركة «${esc(compName)}»</h2>
+    <h2 id="mTitle">${editPay ? '✏️ تعديل سداد' : '💵 تسجيل دفعة / سداد'} لشركة «${esc(compName)}»</h2>
     <p class="hint">إثبات سداد مبلغ للشركة لتخفيض رصيد المديونية المستحق</p>
 
     <div class="field">
@@ -5291,7 +5453,7 @@ function openAddPaymentModal(compName, suggestedAmt = 0){
 
     <div class="field">
       <label for="payDateInput">تاريخ السداد</label>
-      <input type="date" id="payDateInput" class="txt" value="${getTodayIso()}" style="width:100%;padding:8px 10px">
+      <input type="date" id="payDateInput" class="txt" value="${editPay ? esc(editPay.date) : getTodayIso()}" style="width:100%;padding:8px 10px">
     </div>
 
     <div class="field">
@@ -5325,6 +5487,7 @@ function openAddPaymentModal(compName, suggestedAmt = 0){
   $('sheet').innerHTML = h;
   $('scrim').classList.add('open');
 
+  if(editPay){ $('payMethodSel').value = editPay.method || 'cash'; $('payRefInput').value = editPay.reference || ''; $('payNotesInput').value = editPay.notes || ''; }
   $('btnCancelAddPay').onclick = closeSheet;
   $('btnConfirmAddPay').onclick = () => {
     const amt = parseFloat($('payAmountInput').value);
@@ -5339,17 +5502,19 @@ function openAddPaymentModal(compName, suggestedAmt = 0){
     const ref = ($('payRefInput').value || '').trim();
     const notes = ($('payNotesInput').value || '').trim();
 
+    if(editPay){ companyPayments = companyPayments.filter(x => x.id !== editPay.id); }
     companyPayments.unshift({
-      id: 'pay_' + Date.now(),
+      id: editPay ? editPay.id : ('pay_' + Date.now()),
       comp: cName,
       amount: amt,
       date,
       method,
       reference: ref,
       notes,
-      createdAt: Date.now(),
-      staff: currentSession?.staff || 'غير محدد'
+      createdAt: editPay ? (editPay.createdAt || Date.now()) : Date.now(),
+      staff: editPay ? (editPay.staff || currentSession?.staff || 'غير محدد') : (currentSession?.staff || 'غير محدد')
     });
+    logAudit('payment', (editPay ? 'تعديل سداد ' : 'سداد جديد ') + amt.toLocaleString() + ' ج.م — ' + cName);
 
     saveLocal();
     checkEndOfMonthReminder(false);
@@ -6082,7 +6247,7 @@ if($('btnStopWeekendSound')){
 setInterval(checkWeekendReminder, 3600000);
 
 /* ---------- settings / backup ---------- */
-$('btnSettings').onclick=()=>{
+function openSettingsSheet(){
   let h='<h2 id="mTitle">الإعدادات</h2><p class="hint">&nbsp;</p><div class="settings-grid">';
   h+='<div class="line"><label for="sMonths">التنبيه قبل الانتهاء بـ (شهور)</label><input class="txt" id="sMonths" type="number" min="1" max="36" value="'+months+'" style="width:90px;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--bg)"></div>';
   h+='<div class="line" style="background:var(--surface);border:1.5px solid var(--brand);border-radius:12px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">';
@@ -6095,6 +6260,7 @@ $('btnSettings').onclick=()=>{
   h+='<div class="line"><span>إضافة صنف جديد للقائمة</span><button class="btn small primary" id="sAddItem" type="button">+ إضافة صنف</button></div>';
   h+='<div class="line"><span>إشعارات سطح المكتب (مفعلة تلقائياً ✅)</span><button class="btn small" id="sTestNotifBtn" type="button">🔔 تجربة الإشعار</button></div>';
   h+='<div class="line"><span>تجربة الصوت العالي المستمر للتنبيهات</span><button class="btn small" id="sTestSoundBtn" type="button">🔊 تجربة الصوت</button></div>';
+  h+='<div class="line"><span>سجل التعديلات (مين غيّر إيه)</span><button class="btn small" id="sAuditLog" type="button">📜 عرض السجل</button></div>';
   h+='<div class="line"><span>نسخة احتياطية (JSON)</span><button class="btn small" id="expJson" type="button">تنزيل</button></div>';
   h+='<div class="line"><span>جدول للإكسيل (CSV)</span><button class="btn small" id="expCsv" type="button">تنزيل</button></div>';
   h+='<div class="line"><span>استرجاع نسخة احتياطية</span><button class="btn small" id="impBtn" type="button">اختيار ملف</button><input type="file" id="impFile" accept=".json,application/json" style="display:none"></div>';
@@ -6133,6 +6299,7 @@ $('btnSettings').onclick=()=>{
     };
   }
   $('sManageStaff').onclick=()=>{ closeSheet(); openStaffManager(true); };
+  if($('sAuditLog')) $('sAuditLog').onclick=()=>openAuditLogModal();
   $('sManageCompanies').onclick=()=>{ closeSheet(); openCompanyManagerModal(true); };
   $('sBrandBtn').onclick=()=>{ closeSheet(); openClinicBrandModal(); };
   $('sAddItem').onclick=()=>{ closeSheet(); openAddNewItemModal(); };
@@ -6191,7 +6358,8 @@ $('btnSettings').onclick=()=>{
     }catch(err){ toast('الملف غير صالح'); } };
     rd.readAsText(f);
   };
-};
+}
+$('btnSettings').onclick=()=>openSettingsSheet();
 
 function toCsv(itemsList){
   const list = itemsList || getAllItems();
@@ -6698,6 +6866,7 @@ if($('btnStopAlarmSound')){
 }
 
 loadLocal();
+qtySnapRefresh();
 render();
 ImgStore.hydrated.then(() => { render(); saveLocal(true); });
 
@@ -6751,44 +6920,113 @@ if(!currentSession || !currentSession.staff){
   showStartupAlert();
 }
 
-/* ---------- Phone Back button: close the open window instead of leaving the app ---------- */
-(function(){
+/* ---------- Phone Back button: go back ONE step (previous window / previous tab), never straight to the home screen ---------- */
+const NavStack = (function(){
+  const OPENERS = ['openCloudSyncModal','openMarkOrderPlacedModal','openPurchaseConfirmModal','openCompanyManagerModal','openClinicBrandModal','openInvoiceUploadModal','openCompanyLedgerModal','openAddPaymentModal','openInvoicePhotoLightbox','openItem','openAddNewItemModal','openRenameModal','openImageLightbox','openSettingsSheet','openAuditLogModal','openAlertsDashboard'];
   const zoomEl = () => document.getElementById('zoomViewer');
   const loginOpen = () => { const l = $('loginModal'); return !!(l && l.style.display === 'flex' && $('btnCancelLogin')); };
-  const sheetOpen = () => $('scrim').classList.contains('open');
-  const openCount = () => (zoomEl() ? 1 : 0) + (loginOpen() ? 1 : 0) + (sheetOpen() ? 1 : 0);
-  let depth = 0, ignore = 0, pending = false, exitArmedAt = 0;
+  const scrimOpen = () => $('scrim').classList.contains('open');
+  const stack = [{ filter: filter, sheet: null }];   // stack[0] = home screen; every later entry = one step the user took
+  let depth = 0, ignore = 0, pending = false, exitArmedAt = 0, restoring = false, nest = 0, timer = null;
+  const top = () => stack[stack.length - 1];
+  const clone = (extra) => Object.assign({ filter: filter, sheet: top().sheet }, extra || {});
 
-  function closeTop(){
-    const z = zoomEl();
-    if(z){ const b = z.querySelector('#zvClose'); if(b) b.click(); else z.remove(); return; }
-    if(loginOpen()){ $('loginModal').style.display = 'none'; return; }
-    if(sheetOpen()) closeSheet();
+  function reconcile(){
+    timer = null;
+    if(ignore > 0){ pending = true; return; }
+    const want = stack.length - 1;
+    while(depth < want){ history.pushState({ nav: ++depth }, ''); }
+    if(depth > want){ const k = depth - want; depth = want; ignore = 1; history.go(-k); }
   }
-  function sync(){
-    if(ignore > 0){ pending = true; return; }   // wait until the programmatic history.go() settles
-    const n = openCount();
-    while(depth < n){ history.pushState({ ov: ++depth }, ''); }
-    if(depth > n){ const k = depth - n; depth = n; ignore = 1; history.go(-k); }
+  function schedule(){ if(!timer) timer = setTimeout(reconcile, 0); }
+
+  function restore(st){
+    restoring = true;
+    try{
+      const z = zoomEl(); if(z && !st.zoom){ const b = z.querySelector('#zvClose'); if(b) b.click(); else z.remove(); }
+      if(!st.login && loginOpen()) $('loginModal').style.display = 'none';
+      if(st.filter !== filter){ filter = st.filter; render(); }
+      if(st.sheet && st.sheet.fn && typeof window[st.sheet.fn] === 'function'){
+        window[st.sheet.fn].apply(null, st.sheet.args || []);
+      } else if(!st.sheet && scrimOpen()){ closeSheet(); }
+    }catch(e){ console.warn('nav restore', e); }
+    finally{ restoring = false; }
   }
-  try{
-    history.replaceState({ root: 1 }, '');
-    history.pushState({ guard: 1 }, '');
-  }catch(e){ return; }
+
+  function wrap(name){
+    const orig = window[name];
+    if(typeof orig !== 'function' || orig.__nav) return;
+    const w = function(){
+      if(restoring) return orig.apply(this, arguments);
+      const args = Array.prototype.slice.call(arguments);
+      nest++;
+      let r;
+      try{ r = orig.apply(this, args); } finally{ nest--; }
+      if(nest === 0 && scrimOpen()){
+        const t = top();
+        if(t.sheet && t.sheet.fn === name && !t.zoom && !t.login){ t.sheet = { fn: name, args }; }
+        else if(t.sheet && !t.sheet.fn && !t.zoom && !t.login){ t.sheet = { fn: name, args }; }   // an unknown window was just identified
+        else { stack.push({ filter: filter, sheet: { fn: name, args } }); schedule(); }
+      }
+      return r;
+    };
+    w.__nav = true;
+    window[name] = w;
+  }
+  OPENERS.forEach(wrap);
+
+  // a window was closed by the app (X, save, tap outside): drop all window steps on top of the stack
+  function onScrimMutation(){
+    if(restoring) return;
+    if(!scrimOpen()){
+      let changed = false;
+      while(stack.length > 1 && top().sheet && !top().zoom && !top().login){ stack.pop(); changed = true; }
+      if(top().sheet){ top().sheet = null; }
+      if(changed) schedule();
+    } else if(!top().sheet){
+      stack.push({ filter: filter, sheet: { fn: null, args: [] } }); schedule();   // a window we cannot reopen: Back just closes it
+    }
+  }
+  function onOverlayMutation(){
+    if(restoring) return;
+    const z = !!zoomEl(), l = loginOpen();
+    if(z && !top().zoom){ stack.push(clone({ zoom: true })); schedule(); }
+    else if(!z && top().zoom){ stack.pop(); schedule(); }
+    if(l && !top().login){ stack.push(clone({ login: true })); schedule(); }
+    else if(!l && top().login){ stack.pop(); schedule(); }
+  }
+  // switching tabs / filters on the home screen is also a step
+  const origRender = window.render;
+  window.render = function(){
+    const r = origRender.apply(this, arguments);
+    if(!restoring && filter !== top().filter){
+      const t = top();
+      if(t.sheet || t.zoom || t.login){ t.filter = filter; }
+      else { stack.push({ filter: filter, sheet: null }); schedule(); }
+    }
+    return r;
+  };
+
+  try{ history.replaceState({ root: 1 }, ''); history.pushState({ guard: 1 }, ''); }catch(e){ return { stack }; }
   window.addEventListener('popstate', () => {
-    if(ignore > 0){ ignore = 0; if(pending){ pending = false; sync(); } return; }
-    if(depth > 0){ depth--; closeTop(); sync(); return; }
-    // at the app's root screen: ask for a second Back press before leaving
+    if(ignore > 0){ ignore = 0; if(pending){ pending = false; schedule(); } return; }
+    if(depth > 0){
+      depth--;
+      if(stack.length > 1){ stack.pop(); restore(top()); }
+      schedule();
+      return;
+    }
+    // at the home screen: need a second Back press within 2.5s to leave the app
     const now = Date.now();
-    if(now - exitArmedAt < 2500){ exitArmedAt = 0; ignore = 0; history.back(); return; }
+    if(now - exitArmedAt < 2500){ exitArmedAt = 0; history.back(); return; }
     exitArmedAt = now;
     history.pushState({ guard: 1 }, '');
     toast('اضغط رجوع مرة تانية للخروج من البرنامج');
   });
-  const mo = new MutationObserver(sync);
-  mo.observe($('scrim'), { attributes: true, attributeFilter: ['class'] });
-  mo.observe($('loginModal'), { attributes: true, attributeFilter: ['style'] });
-  mo.observe(document.body, { childList: true });
+  new MutationObserver(onScrimMutation).observe($('scrim'), { attributes: true, attributeFilter: ['class'] });
+  new MutationObserver(onOverlayMutation).observe($('loginModal'), { attributes: true, attributeFilter: ['style'] });
+  new MutationObserver(onOverlayMutation).observe(document.body, { childList: true });
+  return { stack };
 })();
 </script>
 <script>
