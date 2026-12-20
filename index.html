@@ -461,6 +461,16 @@ let postponedItems = {};   // id -> { at: timestamp, date: 'YYYY-MM-DD' }
 let companiesList = ['شركة الدلتا للمستلزمات', 'شركة الفجر تيدينت', 'شركة الرواد للأسنان', 'شركة الأمل الطبية'];
 let itemCompanies = {};    // id -> companyName
 let itemAliases = {};      // normalized invoice name -> item id (learned from user confirmations)
+const ALERT_DEFAULTS = {
+  expiry:    { on: true, sound: true, notif: true },
+  weekly:    { on: true, sound: true, notif: true, days: [6, 0] },
+  overdue:   { on: true, sound: true, notif: true, hours: 48 },
+  postponed: { on: true, sound: true, notif: true, everyDays: 2 },
+  monthEnd:  { on: true, sound: true, notif: true, daysBefore: 3 }
+};
+let alertCfg = {};         // user overrides of ALERT_DEFAULTS (synced)
+let customAlerts = [];     // alerts the user added (synced); when each fired is kept per device
+const acfg = id => Object.assign({}, ALERT_DEFAULTS[id], alertCfg[id] || {});
 let placedOrders = {};     // companyName -> { at: timestamp, date: string, staff: string, itemIds: number[] }
 let orderCompFilter = '';  // filter order list by company name ('' = all)
 let clinicName = 'جرد العيادة';
@@ -1009,6 +1019,207 @@ function openAuditLogModal(filterKind){
   $('sheet').querySelectorAll('.aud-f').forEach(b => b.onclick = () => openAuditLogModal(b.dataset.k));
 }
 
+/* ---------- Alerts settings: built-in alerts list + user-defined alerts ---------- */
+const WEEKDAYS_AR = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+const SOUND_NAMES = { urgent: '🚨 قوي جداً', alarm: '⏰ منبّه', chime: '🔔 جرس هادي', none: '🔕 بدون صوت' };
+const BUILTIN_ALERTS = [
+  { id: 'expiry', icon: '⌛', name: 'أصناف منتهية أو قربت تنتهي', when: () => 'عند فتح البرنامج — لو في صنف منتهي أو هينتهي خلال ' + months + ' شهور (تتغير من «التنبيه قبل الانتهاء» في الإعدادات)', shows: '🚨 صوت قوي + شاشة بالأصناف + إشعار' },
+  { id: 'weekly', icon: '📋', name: 'تذكير الجرد الأسبوعي', when: c => 'كل أسبوع يوم: ' + ((c.days || []).map(d => WEEKDAYS_AR[d]).join(' و ') || '—'), shows: '🔔 جرس + شريط في الرئيسية + إشعار', param: 'days' },
+  { id: 'overdue', icon: '🚚', name: 'تأخر استلام طلبية', when: c => 'لو طلبت من شركة وعدّى ' + (c.hours || 48) + ' ساعة من غير ما تأكد الاستلام (بيتشيك كل نص ساعة)', shows: '🚨 صوت قوي + شريط أحمر + إشعار', param: 'hours' },
+  { id: 'postponed', icon: '⏳', name: 'أصناف مؤجلة لسه ما اتطلبتش', when: c => 'كل ' + (c.everyDays || 2) + ' يوم لو قايمة المؤجل فيها أصناف', shows: '⏰ منبّه + إشعار', param: 'everyDays' },
+  { id: 'monthEnd', icon: '💼', name: 'سداد مستحقات الشركات', when: c => 'آخر ' + (c.daysBefore || 3) + ' أيام في الشهر لو في شركات ليها فلوس', shows: '⏰ منبّه + شريط في الرئيسية + إشعار', param: 'daysBefore' }
+];
+function saveAlertSettings(){ lsSet('clinic_local_updated_at', String(Date.now())); cloudDirty = true; saveLocal(); }
+function alertLastMap(){ try{ return JSON.parse(lsGet('clinic_alert_last') || '{}') || {}; }catch(e){ return {}; } }
+function setAlertLast(id, t){ const m = alertLastMap(); m[id] = t; lsSet('clinic_alert_last', JSON.stringify(m), true); }
+function describeCustomAlert(a){
+  const it = a.itemId != null ? getAllItems().find(x => x.id === a.itemId) : null;
+  const nm = it ? '«' + getItemName(it) + '»' : '(صنف محذوف)';
+  if(a.kind === 'qty') return '📦 لما كمية ' + nm + ' توصل ' + (a.threshold || 0) + ' أو أقل (بيفكّرك مرة كل يوم لحد ما تزود الكمية)';
+  if(a.kind === 'expiry') return '⌛ لما صلاحية ' + nm + ' يفضل عليها ' + (a.withinDays || 30) + ' يوم أو أقل';
+  const t = a.time || '09:00';
+  if(a.repeat === 'once') return '⏰ مرة واحدة: ' + (a.date || '—') + ' الساعة ' + t;
+  if(a.repeat === 'daily') return '⏰ كل يوم الساعة ' + t;
+  if(a.repeat === 'weekly') return '⏰ كل أسبوع يوم ' + ((a.days || []).map(d => WEEKDAYS_AR[d]).join(' و ') || '—') + ' الساعة ' + t;
+  return '⏰ كل شهر يوم ' + (a.dom || 1) + ' الساعة ' + t;
+}
+// latest moment (ms) at or before `now` when a timed alert was due, or 0
+function lastDueTime(a, now){
+  const [hh, mm] = String(a.time || '09:00').split(':').map(Number);
+  const at = d => { const x = new Date(d); x.setHours(hh || 0, mm || 0, 0, 0); return x; };
+  const n = new Date(now);
+  if(a.repeat === 'once'){ if(!a.date) return 0; const d = new Date(a.date + 'T00:00:00'); const t = at(d).getTime(); return t <= now ? t : 0; }
+  for(let back = 0; back <= 62; back++){
+    const d = new Date(n.getFullYear(), n.getMonth(), n.getDate() - back);
+    const t = at(d).getTime(); if(t > now) continue;
+    if(a.repeat === 'daily') return t;
+    if(a.repeat === 'weekly' && (a.days || []).includes(d.getDay())) return t;
+    if(a.repeat === 'monthly'){ const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(); if(d.getDate() === Math.min(Number(a.dom) || 1, last)) return t; }
+  }
+  return 0;
+}
+function fireCustomAlert(a, detail){
+  const title = '🔔 ' + (a.title || 'تنبيه');
+  const text = detail || a.note || describeCustomAlert(a);
+  if(a.sound && a.sound !== 'none') startContinuousAlertSound(a.sound, (a.title || 'تنبيه') + ' — ' + text);
+  else toast(title + ': ' + text);
+  if(a.notif !== false) sendDesktopNotification(title, text, 'custom-' + a.id);
+  if(!$('scrim').classList.contains('open')){
+    $('sheet').className = 'sheet';
+    $('sheet').innerHTML = `<h2 id="mTitle">${esc(title)}</h2><div style="background:var(--warn-soft);border:1px solid var(--warn-bar);border-radius:12px;padding:12px 14px;margin:10px 0;font-weight:700;line-height:1.7">${esc(text)}</div><div class="actions"><button class="btn primary" id="cAlertOk" type="button">تمام (إيقاف التنبيه)</button></div>`;
+    $('scrim').classList.add('open');
+    $('cAlertOk').onclick = closeSheet;
+  }
+}
+function checkCustomAlerts(){
+  if(!(currentSession && currentSession.staff)) return;   // wait until someone signs in
+  const now = Date.now(), last = alertLastMap();
+  customAlerts.forEach(a => {
+    if(!a || a.on === false) return;
+    const prev = last[a.id] || a.createdAt || 0;
+    if(a.kind === 'time'){
+      const due = lastDueTime(a, now);
+      if(due && due > prev && now - due < 24 * 3600 * 1000){ setAlertLast(a.id, now); fireCustomAlert(a); }
+      return;
+    }
+    const it = getAllItems().find(x => x.id === a.itemId); if(!it) return;
+    let hit = false, detail = '';
+    if(a.kind === 'qty'){
+      const q = totalQtyOf(a.itemId);
+      hit = q <= (Number(a.threshold) || 0);
+      detail = 'كمية «' + getItemName(it) + '» بقت ' + q + ' (الحد: ' + (Number(a.threshold) || 0) + ')';
+    } else if(a.kind === 'expiry'){
+      const inf = info(a.itemId);
+      hit = inf && inf.first && typeof inf.d === 'number' && inf.d <= (Number(a.withinDays) || 30);
+      if(hit) detail = 'صلاحية «' + getItemName(it) + '»: ' + humanLeft(inf.d);
+    }
+    if(!hit){ if(last[a.id]) setAlertLast(a.id, 0); return; }          // condition cleared: ready to alert again next time
+    if(!last[a.id] || now - last[a.id] > 24 * 3600 * 1000){ setAlertLast(a.id, now); fireCustomAlert(a, detail); }
+  });
+}
+setInterval(checkCustomAlerts, 60000);
+
+function openAlertsSettings(){
+  const toggle = (cls, id, on, label) => `<label style="display:inline-flex;align-items:center;gap:4px;font-size:.8rem;font-weight:700;cursor:pointer"><input type="checkbox" class="${cls}" data-id="${id}" ${on ? 'checked' : ''}> ${label}</label>`;
+  let h = `<h2 id="mTitle">🔔 التنبيهات</h2><p class="hint">كل التنبيهات اللي في البرنامج، وإمتى بتشتغل، وتقدر تقفل أو تغيّر أي واحد</p>
+    <h3 style="margin:12px 0 6px;font-size:1rem">التنبيهات الأساسية</h3>`;
+  BUILTIN_ALERTS.forEach(b => {
+    const c = acfg(b.id);
+    let param = '';
+    if(b.param === 'days') param = `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${WEEKDAYS_AR.map((n, i) => `<label style="font-size:.78rem;display:inline-flex;gap:3px;align-items:center"><input type="checkbox" class="al-day" data-id="${b.id}" data-d="${i}" ${(c.days || []).includes(i) ? 'checked' : ''}>${n}</label>`).join('')}</div>`;
+    else if(b.param){
+      const lbl = { hours: 'عدد الساعات', everyDays: 'كل كام يوم', daysBefore: 'آخر كام يوم في الشهر' }[b.param];
+      param = `<div style="margin-top:6px;font-size:.8rem">${lbl}: <input type="number" min="1" class="txt al-num" data-id="${b.id}" data-k="${b.param}" value="${c[b.param]}" style="width:70px;padding:4px 6px"></div>`;
+    }
+    h += `<div style="border:1.5px solid ${c.on ? 'var(--brand)' : 'var(--line)'};border-radius:12px;padding:10px 12px;margin-bottom:8px;opacity:${c.on ? 1 : .6}">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;flex-wrap:wrap">
+        <div style="font-weight:800">${b.icon} ${b.name}</div>
+        ${toggle('al-on', b.id, c.on, 'شغّال')}
+      </div>
+      <div style="font-size:.8rem;color:var(--muted);margin-top:4px">🕒 ${esc(b.when(c))}</div>
+      <div style="font-size:.78rem;color:var(--muted)">📣 ${b.shows}</div>
+      ${param}
+      <div style="display:flex;gap:14px;margin-top:6px">${toggle('al-sound', b.id, c.sound, '🔊 صوت')}${toggle('al-notif', b.id, c.notif, '📲 إشعار')}</div>
+    </div>`;
+  });
+  h += `<h3 style="margin:16px 0 6px;font-size:1rem;display:flex;justify-content:space-between;align-items:center">تنبيهاتك <button type="button" class="btn small primary" id="alAdd">➕ إضافة تنبيه جديد</button></h3>`;
+  if(!customAlerts.length) h += `<div style="padding:14px;text-align:center;color:var(--muted);border:1px dashed var(--line);border-radius:12px">مفيش تنبيهات مضافة لسه — اضغط «إضافة تنبيه جديد»</div>`;
+  customAlerts.forEach(a => {
+    h += `<div style="border:1.5px solid ${a.on !== false ? 'var(--ok, #1a7f4b)' : 'var(--line)'};border-radius:12px;padding:10px 12px;margin-bottom:8px;opacity:${a.on !== false ? 1 : .6}">
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><div style="font-weight:800">${esc(a.title || 'تنبيه')}</div>${toggle('ca-on', a.id, a.on !== false, 'شغّال')}</div>
+      <div style="font-size:.8rem;color:var(--muted);margin-top:4px">${esc(describeCustomAlert(a))}</div>
+      <div style="font-size:.78rem;color:var(--muted)">📣 ${SOUND_NAMES[a.sound || 'none']}${a.notif !== false ? ' + إشعار' : ''}</div>
+      <div style="display:flex;gap:6px;margin-top:6px"><button type="button" class="btn small ghost ca-edit" data-id="${a.id}">✏️ تعديل</button><button type="button" class="btn small ghost ca-test" data-id="${a.id}">▶️ جرّب</button><button type="button" class="btn small ghost ca-del" data-id="${a.id}" style="color:var(--bad)">🗑️ حذف</button></div>
+    </div>`;
+  });
+  h += `<div class="actions"><button class="btn primary" id="alClose" type="button">تم</button></div>`;
+  $('sheet').className = 'sheet'; $('sheet').innerHTML = h; $('scrim').classList.add('open');
+  const sh = $('sheet');
+  const setC = (id, patch) => { alertCfg[id] = Object.assign({}, alertCfg[id] || {}, patch); saveAlertSettings(); };
+  sh.querySelectorAll('.al-on').forEach(x => x.onchange = () => { setC(x.dataset.id, { on: x.checked }); openAlertsSettings(); });
+  sh.querySelectorAll('.al-sound').forEach(x => x.onchange = () => setC(x.dataset.id, { sound: x.checked }));
+  sh.querySelectorAll('.al-notif').forEach(x => x.onchange = () => setC(x.dataset.id, { notif: x.checked }));
+  sh.querySelectorAll('.al-num').forEach(x => x.onchange = () => { const v = Math.max(1, Number(x.value) || 1); setC(x.dataset.id, { [x.dataset.k]: v }); openAlertsSettings(); });
+  sh.querySelectorAll('.al-day').forEach(x => x.onchange = () => { const days = [...sh.querySelectorAll('.al-day[data-id="' + x.dataset.id + '"]')].filter(y => y.checked).map(y => +y.dataset.d); setC(x.dataset.id, { days }); openAlertsSettings(); });
+  sh.querySelectorAll('.ca-on').forEach(x => x.onchange = () => { const a = customAlerts.find(y => y.id === x.dataset.id); if(a){ a.on = x.checked; saveAlertSettings(); openAlertsSettings(); } });
+  sh.querySelectorAll('.ca-edit').forEach(x => x.onclick = () => openCustomAlertForm(x.dataset.id));
+  sh.querySelectorAll('.ca-test').forEach(x => x.onclick = () => { const a = customAlerts.find(y => y.id === x.dataset.id); if(a){ closeSheet(); fireCustomAlert(a); } });
+  sh.querySelectorAll('.ca-del').forEach(x => x.onclick = () => { const a = customAlerts.find(y => y.id === x.dataset.id); if(a && confirm('حذف التنبيه «' + (a.title || '') + '»؟')){ customAlerts = customAlerts.filter(y => y.id !== a.id); logAudit('item', 'حذف تنبيه «' + (a.title || '') + '»'); saveAlertSettings(); openAlertsSettings(); } });
+  $('alAdd').onclick = () => openCustomAlertForm(null);
+  $('alClose').onclick = closeSheet;
+}
+
+function openCustomAlertForm(editId){
+  const ex = editId ? customAlerts.find(a => a.id === editId) : null;
+  const a = Object.assign({ kind: 'time', repeat: 'weekly', days: [new Date().getDay()], time: '10:00', date: getTodayIso(), dom: 1, threshold: 1, withinDays: 30, sound: 'alarm', notif: true, on: true, title: '', note: '' }, ex || {});
+  const items = getAllItems();
+  const curItem = a.itemId != null ? items.find(x => x.id === a.itemId) : null;
+  const opt = (v, l, cur) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${l}</option>`;
+  const h = `<h2 id="mTitle">${ex ? '✏️ تعديل تنبيه' : '➕ تنبيه جديد'}</h2>
+    <div class="field"><label>اسم التنبيه</label><input id="caTitle" class="txt" value="${esc(a.title)}" placeholder="مثال: طلب جوانتي من الشركة" style="width:100%;padding:8px 10px"></div>
+    <div class="field"><label>التنبيه يشتغل إمتى؟</label><select id="caKind" class="txt" style="width:100%;padding:8px 10px">
+      ${opt('time', '⏰ في ميعاد معين (يوم وساعة)', a.kind)}${opt('qty', '📦 لما كمية صنف تقل عن رقم', a.kind)}${opt('expiry', '⌛ لما صلاحية صنف تقرب تخلص', a.kind)}</select></div>
+    <div id="caTimeBox">
+      <div class="field"><label>التكرار</label><select id="caRepeat" class="txt" style="width:100%;padding:8px 10px">${opt('once', 'مرة واحدة', a.repeat)}${opt('daily', 'كل يوم', a.repeat)}${opt('weekly', 'كل أسبوع', a.repeat)}${opt('monthly', 'كل شهر', a.repeat)}</select></div>
+      <div class="field" id="caDateBox"><label>التاريخ</label><input type="date" id="caDate" class="txt" value="${esc(a.date || getTodayIso())}" style="width:100%;padding:8px 10px"></div>
+      <div class="field" id="caDaysBox"><label>الأيام</label><div style="display:flex;flex-wrap:wrap;gap:8px">${WEEKDAYS_AR.map((n, i) => `<label style="font-size:.85rem;display:inline-flex;gap:3px;align-items:center"><input type="checkbox" class="ca-day" data-d="${i}" ${(a.days || []).includes(i) ? 'checked' : ''}>${n}</label>`).join('')}</div></div>
+      <div class="field" id="caDomBox"><label>يوم كام في الشهر</label><input type="number" min="1" max="31" id="caDom" class="txt" value="${a.dom || 1}" style="width:90px;padding:8px 10px"></div>
+      <div class="field"><label>الساعة</label><input type="time" id="caTime" class="txt" value="${esc(a.time || '10:00')}" style="width:140px;padding:8px 10px"></div>
+    </div>
+    <div id="caItemBox">
+      <div class="field"><label>الصنف (اكتب جزء من الاسم واختار)</label><input id="caItem" list="caItemList" class="txt" value="${curItem ? esc(getItemName(curItem)) : ''}" placeholder="ابحث عن صنف..." style="width:100%;padding:8px 10px">
+        <datalist id="caItemList">${items.map(x => `<option value="${esc(getItemName(x))}"></option>`).join('')}</datalist></div>
+      <div class="field" id="caQtyBox"><label>نبّهني لما الكمية توصل (أو أقل من)</label><input type="number" step="any" min="0" id="caThr" class="txt" value="${a.threshold}" style="width:110px;padding:8px 10px"></div>
+      <div class="field" id="caExpBox"><label>نبّهني قبل انتهاء الصلاحية بكام يوم</label><input type="number" min="1" id="caWithin" class="txt" value="${a.withinDays}" style="width:110px;padding:8px 10px"></div>
+    </div>
+    <div class="field"><label>رسالة التنبيه (اختياري)</label><input id="caNote" class="txt" value="${esc(a.note || '')}" placeholder="الكلام اللي يظهر لما التنبيه يشتغل" style="width:100%;padding:8px 10px"></div>
+    <div class="field"><label>الصوت</label><select id="caSound" class="txt" style="width:100%;padding:8px 10px">${Object.keys(SOUND_NAMES).map(k => opt(k, SOUND_NAMES[k], a.sound)).join('')}</select></div>
+    <label style="display:flex;gap:6px;align-items:center;font-weight:700;margin:6px 0"><input type="checkbox" id="caNotif" ${a.notif !== false ? 'checked' : ''}> 📲 إشعار Pop-up على الموبايل والتاب</label>
+    <div class="actions"><button class="btn primary" id="caSave" type="button">💾 حفظ التنبيه</button><button class="btn ghost" id="caTry" type="button">🔊 اسمع الصوت</button><button class="btn ghost" id="caBack" type="button">رجوع</button></div>`;
+  $('sheet').className = 'sheet'; $('sheet').innerHTML = h; $('scrim').classList.add('open');
+  const vis = () => {
+    const k = $('caKind').value, r = $('caRepeat').value;
+    $('caTimeBox').style.display = k === 'time' ? '' : 'none';
+    $('caItemBox').style.display = k === 'time' ? 'none' : '';
+    $('caQtyBox').style.display = k === 'qty' ? '' : 'none';
+    $('caExpBox').style.display = k === 'expiry' ? '' : 'none';
+    $('caDateBox').style.display = r === 'once' ? '' : 'none';
+    $('caDaysBox').style.display = r === 'weekly' ? '' : 'none';
+    $('caDomBox').style.display = r === 'monthly' ? '' : 'none';
+  };
+  $('caKind').onchange = vis; $('caRepeat').onchange = vis; vis();
+  $('caTry').onclick = () => { const snd = $('caSound').value; if(snd === 'none') toast('🔕 اخترت بدون صوت'); else AlarmAudio.play(snd, false); };
+  $('caBack').onclick = () => openAlertsSettings();
+  $('caSave').onclick = () => {
+    const kind = $('caKind').value;
+    const out = { id: ex ? ex.id : 'al_' + Date.now(), createdAt: ex ? ex.createdAt : Date.now(), on: ex ? ex.on !== false : true,
+      title: ($('caTitle').value || '').trim(), kind, note: ($('caNote').value || '').trim(), sound: $('caSound').value, notif: $('caNotif').checked };
+    if(!out.title){ toast('اكتب اسم للتنبيه'); $('caTitle').focus(); return; }
+    if(kind === 'time'){
+      out.repeat = $('caRepeat').value; out.time = $('caTime').value || '10:00';
+      if(out.repeat === 'once') out.date = $('caDate').value;
+      if(out.repeat === 'weekly'){ out.days = [...$('sheet').querySelectorAll('.ca-day')].filter(x => x.checked).map(x => +x.dataset.d); if(!out.days.length){ toast('اختار يوم واحد على الأقل'); return; } }
+      if(out.repeat === 'monthly') out.dom = Math.min(31, Math.max(1, Number($('caDom').value) || 1));
+      if(out.repeat === 'once' && !out.date){ toast('اختار التاريخ'); return; }
+      if(!ex || JSON.stringify([ex.repeat, ex.time, ex.date, ex.days, ex.dom]) !== JSON.stringify([out.repeat, out.time, out.date, out.days, out.dom])) out.createdAt = Date.now();   // a new schedule starts from now
+    } else {
+      const nm = normAr($('caItem').value || '').trim();
+      const it = items.find(x => normAr(getItemName(x)).trim() === nm) || (nm ? (rankItemMatches($('caItem').value, 1)[0] || {}).it : null);
+      if(!it){ toast('اختار الصنف من القايمة'); $('caItem').focus(); return; }
+      out.itemId = it.id;
+      if(kind === 'qty') out.threshold = Math.max(0, Number($('caThr').value) || 0);
+      else out.withinDays = Math.max(1, Number($('caWithin').value) || 30);
+    }
+    if(ex){ const i = customAlerts.findIndex(x => x.id === ex.id); customAlerts[i] = out; } else customAlerts.push(out);
+    setAlertLast(out.id, 0);
+    logAudit('item', (ex ? 'تعديل تنبيه «' : 'تنبيه جديد «') + out.title + '» — ' + describeCustomAlert(out));
+    saveAlertSettings();
+    toast('✅ اتحفظ التنبيه');
+    openAlertsSettings();
+    setTimeout(checkCustomAlerts, 500);
+  };
+}
+
 /* ---------- Live Cloud Sync Engine ---------- */
 const DEFAULT_CLOUD_SYNC_KEY = 'dedfaed';
 
@@ -1396,6 +1607,8 @@ async function pushClinicDataToCloud(showToast = false, keepAlive = false) {
     itemCompanies: itemCompanies || {},
     itemAliases: itemAliases || {},
     auditLog: (auditLog || []).slice(0, 300),
+    alertCfg: alertCfg || {},
+    customAlerts: customAlerts || [],
     placedOrders: placedOrders || {},
     companyInvoices: (companyInvoices || []).map(ImgStore.noImg),
     companyPayments: companyPayments || [],
@@ -1552,6 +1765,8 @@ function applyCloudDataInner(data) {
   if (data.postponedItems && typeof data.postponedItems === 'object') postponedItems = data.postponedItems;
   if (Array.isArray(data.companiesList) && data.companiesList.length) companiesList = data.companiesList;
   if (data.itemCompanies && typeof data.itemCompanies === 'object') itemCompanies = data.itemCompanies;
+  if (data.alertCfg && typeof data.alertCfg === 'object') alertCfg = data.alertCfg;
+  if (Array.isArray(data.customAlerts)) customAlerts = data.customAlerts;
   if (Array.isArray(data.auditLog)) { const seen = new Set(auditLog.map(x => x.id)); data.auditLog.forEach(x => { if(x && x.id && !seen.has(x.id)){ auditLog.push(x); seen.add(x.id); } }); auditLog.sort((a, b) => b.t - a.t); if(auditLog.length > 600) auditLog.length = 600; }
   if (data.itemAliases && typeof data.itemAliases === 'object') { itemAliases = Object.assign({}, itemAliases, data.itemAliases); try{ lsSet('clinic_item_aliases', JSON.stringify(itemAliases), true); }catch(e){} }
   if (data.placedOrders && typeof data.placedOrders === 'object') placedOrders = data.placedOrders;
@@ -1878,6 +2093,8 @@ function loadLocal(){
   try{ const ic = lsGet('clinic_item_companies'); if(ic) itemCompanies = JSON.parse(ic) || {}; }catch(e){ itemCompanies = {}; }
   try{ const ia = lsGet('clinic_item_aliases'); if(ia) itemAliases = JSON.parse(ia) || {}; }catch(e){ itemAliases = {}; }
   try{ const al = lsGet('clinic_audit_log'); if(al) auditLog = JSON.parse(al) || []; }catch(e){ auditLog = []; }
+  try{ alertCfg = JSON.parse(lsGet('clinic_alert_cfg') || '{}') || {}; }catch(e){ alertCfg = {}; }
+  try{ customAlerts = JSON.parse(lsGet('clinic_custom_alerts') || '[]') || []; }catch(e){ customAlerts = []; }
   
   // placed orders (with backward-compat migration from legacy clinic_order_status)
   try{
@@ -1922,6 +2139,8 @@ function saveLocal(skipCloud = false){
   lsSet('clinic_item_companies', JSON.stringify(itemCompanies));
   lsSet('clinic_item_aliases', JSON.stringify(itemAliases));
   lsSet('clinic_audit_log', JSON.stringify(auditLog), true);
+  lsSet('clinic_alert_cfg', JSON.stringify(alertCfg));
+  lsSet('clinic_custom_alerts', JSON.stringify(customAlerts));
   lsSet('clinic_placed_orders', JSON.stringify(placedOrders));
   lsSet('clinic_company_invoices', JSON.stringify(ImgStore.lsInvoices()), true) || lsSet('clinic_company_invoices', JSON.stringify(ImgStore.lsInvoices(true)));
   lsSet('clinic_company_payments', JSON.stringify(companyPayments));
@@ -3701,11 +3920,12 @@ askNotifPermissionOnTap();
 function checkOrderOverdueReminder() {
   const placedCompanies = Object.keys(placedOrders);
   const banner = $('orderOverdueBanner');
-  if(!placedCompanies.length) {
+  const oc = acfg('overdue');
+  if(!placedCompanies.length || !oc.on) {
     if(banner) banner.style.display = 'none';
     return;
   }
-  const fortyEightHours = 48 * 3600 * 1000;
+  const fortyEightHours = (Number(oc.hours) || 48) * 3600 * 1000;
   const now = Date.now();
   const overdueList = [];
 
@@ -3727,8 +3947,8 @@ function checkOrderOverdueReminder() {
     // Continuous sound alarm until stopped by staff
     if(!sessionStorage.getItem('clinic_overdue_alarm_stopped')) {
       const compNames = overdueList.map(x => x.comp).join('، ');
-      startContinuousAlertSound('urgent', `تأخر استلام طلبية من: ${compNames} (مضى أكثر من 48 ساعة)`);
-      sendDesktopNotification(
+      if(oc.sound) startContinuousAlertSound('urgent', `تأخر استلام طلبية من: ${compNames} (مضى أكثر من ${Number(oc.hours) || 48} ساعة)`);
+      if(oc.notif) sendDesktopNotification(
         'تنبيه عاجل: تأخر استلام طلبية المستلزمات ⚠️',
         `مضى أكثر من 48 ساعة على طلب الأصناف من شركة (${compNames}) ولم يتم تأكيد الاستلام بعد.`,
         'overdue-order'
@@ -3741,14 +3961,15 @@ function checkOrderOverdueReminder() {
 
 function checkPostponedReminder() {
   const pKeys = Object.keys(postponedItems);
-  if(!pKeys.length) return;
-  const twoDays = 2 * 24 * 3600 * 1000;
+  const pc = acfg('postponed');
+  if(!pKeys.length || !pc.on) return;
+  const twoDays = (Number(pc.everyDays) || 2) * 24 * 3600 * 1000;
   const lastAlert = parseInt(lsGet('clinic_postponed_last_sound'), 10) || 0;
   if(Date.now() - lastAlert >= twoDays) {
     if(!sessionStorage.getItem('clinic_postponed_alarm_stopped')) {
-      startContinuousAlertSound('alarm', `تذكير: يوجد ${pKeys.length} أصناف في قائمة المؤجل لم يتم طلبها بعد`);
+      if(pc.sound) startContinuousAlertSound('alarm', `تذكير: يوجد ${pKeys.length} أصناف في قائمة المؤجل لم يتم طلبها بعد`);
       lsSet('clinic_postponed_last_sound', Date.now().toString());
-      sendDesktopNotification(
+      if(pc.notif) sendDesktopNotification(
         'تذكير بالأصناف المؤجلة ⏳',
         `يوجد ${pKeys.length} صنف في قائمة المؤجل لم يتم استلامها أو طلبها بعد.`,
         'postponed-reminder'
@@ -3765,12 +3986,14 @@ function isNearEndOfMonth(){
   const today = now.getDate();
   const lastDay = new Date(year, month + 1, 0).getDate();
   const daysLeft = lastDay - today;
-  return daysLeft >= 0 && daysLeft <= 3;
+  return daysLeft >= 0 && daysLeft <= (Number(acfg('monthEnd').daysBefore) || 3);
 }
 
 function checkEndOfMonthReminder(triggerAlarm = true){
   const banner = $('monthEndBanner');
   if(!banner) return;
+  const mc = acfg('monthEnd');
+  if(!mc.on){ banner.style.display = 'none'; return; }
   const isNear = isNearEndOfMonth();
   if(!isNear){
     banner.style.display = 'none';
@@ -3787,8 +4010,8 @@ function checkEndOfMonthReminder(triggerAlarm = true){
 
     if(triggerAlarm){
       if(!sessionStorage.getItem('clinic_monthend_alarm_stopped')){
-        startContinuousAlertSound('alarm', `تنبيه نهاية الشهر: سداد مستحقات ${compsWithDebt.length} شركات موردة قبل انتهاء الشهر`);
-        sendDesktopNotification(
+        if(mc.sound) startContinuousAlertSound('alarm', `تنبيه نهاية الشهر: سداد مستحقات ${compsWithDebt.length} شركات موردة قبل انتهاء الشهر`);
+        if(mc.notif) sendDesktopNotification(
           'تنبيه نهاية الشهر: سداد حسابات الشركات 💼',
           `تذكير: يوجد ${compsWithDebt.length} شركات لها مستحقات بإجمالي ${overview.grandBalance.toLocaleString()} ج.م مطلوب سدادها قبل نهاية الشهر.`,
           'month-end-debt-alert'
@@ -6265,6 +6488,7 @@ function openLoginModal(canCancel = false) {
       checkPostponedReminder();
       checkEndOfMonthReminder(true);
       toast(`مرحباً ${staffName}، تم بدء الجرد بتاريخ ${invDate}`);
+      setTimeout(checkCustomAlerts, 1500);
     };
 
     if (canCancel && $('btnCancelLogin')) {
@@ -6343,16 +6567,17 @@ $('btnSwitchEmp').onclick = () => openLoginModal(true);
 function checkWeekendReminder() {
   const now = new Date();
   const day = now.getDay(); // 0 = Sunday (الأحد), 6 = Saturday (السبت)
-  if (day === 0 || day === 6) {
-    const dayName = day === 6 ? 'السبت' : 'الأحد';
+  const wc = acfg('weekly');
+  if (wc.on && (wc.days || []).includes(day)) {
+    const dayName = WEEKDAYS_AR[day];
     const banner = $('weekendBanner');
     if (banner) {
       $('weekendText').textContent = `تنبيه التحديث الأسبوعي: اليوم (${dayName}) موعد مراجعة وتحديث أعداد الجرد في العيادة.`;
       banner.style.display = 'flex';
     }
     if(!sessionStorage.getItem('clinic_weekend_alarm_stopped')) {
-      startContinuousAlertSound('chime', `تنبيه التحديث الأسبوعي: اليوم (${dayName}) موعد مراجعة وتحديث أعداد الجرد`);
-      sendDesktopNotification(
+      if(wc.sound) startContinuousAlertSound('chime', `تنبيه التحديث الأسبوعي: اليوم (${dayName}) موعد مراجعة وتحديث أعداد الجرد`);
+      if(wc.notif) sendDesktopNotification(
         'جرد العيادة - تذكير التحديث الأسبوعي 🔔',
         `اليوم ${dayName}، تذكير بمراجعة وتحديث أعداد الأصناف في العيادة.`,
         'weekend-reminder'
@@ -6387,6 +6612,7 @@ function openSettingsSheet(){
   h+='<div class="line"><span>إضافة صنف جديد للقائمة</span><button class="btn small primary" id="sAddItem" type="button">+ إضافة صنف</button></div>';
   h+='<div class="line"><span>إشعارات سطح المكتب (مفعلة تلقائياً ✅)</span><button class="btn small" id="sTestNotifBtn" type="button">🔔 تجربة الإشعار</button></div>';
   h+='<div class="line"><span>تجربة الصوت العالي المستمر للتنبيهات</span><button class="btn small" id="sTestSoundBtn" type="button">🔊 تجربة الصوت</button></div>';
+  h+='<div class="line" style="border:1.5px solid var(--brand);border-radius:12px"><span>🔔 التنبيهات (الأساسية + تنبيهاتك)</span><button class="btn small primary" id="sAlerts" type="button">إدارة التنبيهات ('+(5+customAlerts.length)+')</button></div>';
   h+='<div class="line"><span>سجل التعديلات (مين غيّر إيه)</span><button class="btn small" id="sAuditLog" type="button">📜 عرض السجل</button></div>';
   h+='<div class="line"><span>نسخة احتياطية (JSON)</span><button class="btn small" id="expJson" type="button">تنزيل</button></div>';
   h+='<div class="line"><span>جدول للإكسيل (CSV)</span><button class="btn small" id="expCsv" type="button">تنزيل</button></div>';
@@ -6427,6 +6653,7 @@ function openSettingsSheet(){
   }
   $('sManageStaff').onclick=()=>{ closeSheet(); openStaffManager(true); };
   if($('sAuditLog')) $('sAuditLog').onclick=()=>openAuditLogModal();
+  if($('sAlerts')) $('sAlerts').onclick=()=>openAlertsSettings();
   $('sManageCompanies').onclick=()=>{ closeSheet(); openCompanyManagerModal(true); };
   $('sBrandBtn').onclick=()=>{ closeSheet(); openClinicBrandModal(); };
   $('sAddItem').onclick=()=>{ closeSheet(); openAddNewItemModal(); };
@@ -6532,15 +6759,16 @@ if ($('btnVoiceSearch') && $('q')) {
 
 /* ---------- startup alert (shows once when the program opens) ---------- */
 function showStartupAlert(){
-  const urgent=computeAll().filter(x=>x.i.st==='bad'||x.i.st==='soon').sort((a,b)=>a.i.d-b.i.d);
+  const ec = acfg('expiry'), wc = acfg('weekly');
+  const urgent=ec.on ? computeAll().filter(x=>x.i.st==='bad'||x.i.st==='soon').sort((a,b)=>a.i.d-b.i.d) : [];
   const now = new Date();
   const day = now.getDay();
-  const isWeekend = (day === 0 || day === 6);
+  const isWeekend = wc.on && (wc.days || []).includes(day);
   if(!urgent.length && !isWeekend) return;
   
   let h='<h2 id="mTitle">تنبيهات العيادة</h2>';
   if(isWeekend){
-    const dayName = day === 6 ? 'السبت' : 'الأحد';
+    const dayName = WEEKDAYS_AR[day];
     h+=`<div style="background:var(--warn-soft);color:var(--warn);border:1px solid var(--warn-bar);border-radius:12px;padding:10px 14px;margin:10px 0 14px;font-weight:600">🔔 اليوم (${dayName}) - تذكير بموعد التحديث الأسبوعي لأعداد وجرد العيادة.</div>`;
   }
   if(urgent.length){
@@ -6552,7 +6780,8 @@ function showStartupAlert(){
   $('sheet').innerHTML=h; $('scrim').classList.add('open');
   $('sClose').onclick=closeSheet;
   if(urgent.length){
-    startContinuousAlertSound('urgent', `تنبيه عند الفتح: يوجد ${urgent.length} صنف منتهي أو شارف على الانتهاء`);
+    if(ec.sound) startContinuousAlertSound('urgent', `تنبيه عند الفتح: يوجد ${urgent.length} صنف منتهي أو شارف على الانتهاء`);
+    if(ec.notif) sendDesktopNotification('أصناف منتهية أو قربت تنتهي ⚠️', `${urgent.length} صنف منتهي أو هينتهي خلال ${months} شهور`, 'expiry-alert');
   }
   $('sheet').querySelectorAll('li[data-id]').forEach(li=>li.onclick=()=>openItem(+li.dataset.id));
 }
@@ -7047,11 +7276,12 @@ if(!currentSession || !currentSession.staff){
   checkWeekendReminder();
   checkEndOfMonthReminder(true);
   showStartupAlert();
+  setTimeout(checkCustomAlerts, 2500);
 }
 
 /* ---------- Phone Back button: go back ONE step (previous window / previous tab), never straight to the home screen ---------- */
 const NavStack = (function(){
-  const OPENERS = ['openCloudSyncModal','openMarkOrderPlacedModal','openPurchaseConfirmModal','openCompanyManagerModal','openClinicBrandModal','openInvoiceUploadModal','openCompanyLedgerModal','openAddPaymentModal','openInvoicePhotoLightbox','openItem','openAddNewItemModal','openRenameModal','openImageLightbox','openSettingsSheet','openAuditLogModal','openAlertsDashboard'];
+  const OPENERS = ['openCloudSyncModal','openMarkOrderPlacedModal','openPurchaseConfirmModal','openCompanyManagerModal','openClinicBrandModal','openInvoiceUploadModal','openCompanyLedgerModal','openAddPaymentModal','openInvoicePhotoLightbox','openItem','openAddNewItemModal','openRenameModal','openImageLightbox','openSettingsSheet','openAuditLogModal','openAlertsDashboard','openAlertsSettings','openCustomAlertForm'];
   const zoomEl = () => document.getElementById('zoomViewer');
   const loginOpen = () => { const l = $('loginModal'); return !!(l && l.style.display === 'flex' && $('btnCancelLogin')); };
   const scrimOpen = () => $('scrim').classList.contains('open');
