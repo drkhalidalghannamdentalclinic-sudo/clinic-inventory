@@ -1080,16 +1080,63 @@ function gdLoadScript(){
 }
 // prompt: '' = silent when already granted, 'consent' = first connection. Needs a user gesture if a popup is required.
 // The remembered e-mail is passed as a hint so Google never shows the account chooser.
+// Optional Cloudflare Worker (free): holds the Google client secret so renewal needs no sign-in. Empty = old behaviour.
+const GD_WORKER_URL = '';
+const gdWorker = () => window.__GD_WORKER || GD_WORKER_URL;
+function gdSetToken(tok, expiresIn){
+  gdToken = tok; gdExpires = Date.now() + ((expiresIn || 3600) - 120) * 1000;
+  lsSet('clinic_gd_connected', '1', true); lsSet('clinic_gd_tok', JSON.stringify({ t: gdToken, exp: gdExpires }), true);
+  lsSet('clinic_gd_last_err', '', true); gdUpdateBanner(); gdScheduleExpiry(); gdFetchEmail();
+}
+async function gdWorkerCall(path, body){
+  const r = await fetch(gdWorker().replace(/\/+$/, '') + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return r.json().catch(() => ({ error: 'bad_response' }));
+}
+// silent hourly renewal through the worker (no tap, no popup). Returns true when a fresh token was obtained.
+async function gdRefreshViaWorker(){
+  const rt = lsGet('clinic_gd_rt');
+  if(!gdWorker() || !rt) return false;
+  try{
+    const j = await gdWorkerCall('/refresh', { refresh_token: rt });
+    if(j && j.access_token){ gdSetToken(j.access_token, j.expires_in); return true; }
+    if(j && j.error === 'invalid_grant'){ lsSet('clinic_gd_rt', '', true); lsSet('clinic_gd_last_err', 'انتهت صلاحية الربط الدائم — اربط مرة تانية', true); }
+    else lsSet('clinic_gd_last_err', String((j && j.error) || 'worker'), true);
+  }catch(e){ lsSet('clinic_gd_last_err', 'worker_offline', true); }
+  return false;
+}
+// first connection with a permanent (refresh) token: needs a tap because Google opens a popup
+function gdConnectWithCode(){
+  return gdLoadScript().then(() => new Promise((res, rej) => {
+    const em = lsGet('clinic_gd_email');
+    const cc = google.accounts.oauth2.initCodeClient({
+      client_id: GOOGLE_CLIENT_ID, scope: GD_SCOPE, ux_mode: 'popup', login_hint: em || undefined,
+      callback: async r => {
+        if(!r || !r.code){ rej(new Error((r && r.error) || 'auth')); return; }
+        try{
+          const j = await gdWorkerCall('/exchange', { code: r.code });
+          if(!j.access_token){ rej(new Error(j.error || 'exchange')); return; }
+          if(j.refresh_token) lsSet('clinic_gd_rt', j.refresh_token, true);
+          else lsSet('clinic_gd_last_err', 'no_refresh_token', true);
+          gdSetToken(j.access_token, j.expires_in); res(gdToken);
+        }catch(e){ rej(e); }
+      },
+      error_callback: e => rej(new Error((e && e.type) || 'auth'))
+    });
+    cc.requestCode();
+  }));
+}
 function gdRequestToken(prompt){
+  if(gdWorker()){
+    return (async () => {
+      if(prompt !== 'consent' && await gdRefreshViaWorker()) return gdToken;
+      return gdConnectWithCode();
+    })();
+  }
   return gdLoadScript().then(() => new Promise((res, rej) => {
     if(!gdClient) gdClient = google.accounts.oauth2.initTokenClient({ client_id: GOOGLE_CLIENT_ID, scope: GD_SCOPE, callback: () => {}, error_callback: () => {} });
     gdClient.callback = r => {
-      if(r && r.access_token){
-        gdToken = r.access_token; gdExpires = Date.now() + ((r.expires_in || 3600) - 120) * 1000;
-        lsSet('clinic_gd_connected', '1', true); lsSet('clinic_gd_tok', JSON.stringify({ t: gdToken, exp: gdExpires }), true);
-        lsSet('clinic_gd_last_err', '', true); gdUpdateBanner(); gdScheduleExpiry(); gdFetchEmail();
-        res(gdToken);
-      } else { lsSet('clinic_gd_last_err', String((r && r.error) || 'auth'), true); rej(new Error((r && r.error) || 'auth')); }
+      if(r && r.access_token){ gdSetToken(r.access_token, r.expires_in); res(gdToken); }
+      else { lsSet('clinic_gd_last_err', String((r && r.error) || 'auth'), true); rej(new Error((r && r.error) || 'auth')); }
     };
     gdClient.error_callback = e => { lsSet('clinic_gd_last_err', String((e && e.type) || 'auth'), true); rej(new Error((e && e.type) || 'auth')); };
     const cfg = { prompt };
@@ -1132,7 +1179,7 @@ async function gdReconnectNow(manual){
     }
   }finally{ gdBusy = false; gdUpdateBanner(); }
 }
-let gdExpTimer = null;
+let gdExpTimer = null, gdRefreshing = false, gdWorkerFailAt = 0;
 function gdScheduleExpiry(){
   clearTimeout(gdExpTimer);
   if(!gdToken) return;
@@ -1141,6 +1188,11 @@ function gdScheduleExpiry(){
 // token expired (they last ~1h): renew on the user's next tap; if it fails, retry on a later tap (no more than once per 90 s).
 function gdArmReauth(){
   if(!GOOGLE_CLIENT_ID || !lsGet('clinic_gd_connected')) return;
+  if(gdWorker() && lsGet('clinic_gd_rt') && !gdRefreshing && Date.now() - gdWorkerFailAt > 60000){
+    gdRefreshing = true;
+    gdRefreshViaWorker().then(ok => { gdRefreshing = false; if(!ok) gdWorkerFailAt = Date.now(); if(ok){ gdUpdateBanner(); pullClinicDataFromCloud(true); } else gdArmReauth(); });
+    return;
+  }
   updateCloudSyncStatusIndicator('error', null, 'NEEDS_AUTH');
   gdUpdateBanner();
   if(gdReauthArmed) return;
