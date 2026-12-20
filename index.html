@@ -1081,7 +1081,7 @@ function gdLoadScript(){
 // prompt: '' = silent when already granted, 'consent' = first connection. Needs a user gesture if a popup is required.
 // The remembered e-mail is passed as a hint so Google never shows the account chooser.
 // Optional Cloudflare Worker (free): holds the Google client secret so renewal needs no sign-in. Empty = old behaviour.
-const GD_WORKER_URL = '';
+const GD_WORKER_URL = 'https://clinic-drive.drkhalidalghannam-dentalclinic.workers.dev';
 const gdWorker = () => window.__GD_WORKER || GD_WORKER_URL;
 function gdSetToken(tok, expiresIn){
   gdToken = tok; gdExpires = Date.now() + ((expiresIn || 3600) - 120) * 1000;
@@ -1129,9 +1129,18 @@ function gdRequestToken(prompt){
   if(gdWorker()){
     return (async () => {
       if(prompt !== 'consent' && await gdRefreshViaWorker()) return gdToken;
-      return gdConnectWithCode();
+      try{ return await gdConnectWithCode(); }
+      catch(e){
+        // user closed the popup -> just fail; any worker/secret problem -> fall back to the plain 1-hour sign-in so syncing never breaks
+        if(/popup|closed|cancel|access_denied/i.test(String(e && e.message))) throw e;
+        lsSet('clinic_gd_last_err', 'worker:' + String(e && e.message || e), true);
+        return gdRequestTokenLegacy(prompt);
+      }
     })();
   }
+  return gdRequestTokenLegacy(prompt);
+}
+function gdRequestTokenLegacy(prompt){
   return gdLoadScript().then(() => new Promise((res, rej) => {
     if(!gdClient) gdClient = google.accounts.oauth2.initTokenClient({ client_id: GOOGLE_CLIENT_ID, scope: GD_SCOPE, callback: () => {}, error_callback: () => {} });
     gdClient.callback = r => {
