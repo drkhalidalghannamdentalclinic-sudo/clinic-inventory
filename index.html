@@ -1220,6 +1220,110 @@ function openCustomAlertForm(editId){
   };
 }
 
+/* ---------- Daily backups on Drive (last 14 days) + restore ---------- */
+const GD_BACKUP_DAYS = 14;
+// once a day, before this device's first save: copy what is on Drive now (= yesterday's final state) to backup_<date>.json
+async function gdDailyBackup(){
+  const day = getTodayIso();
+  if(lsGet('clinic_gd_backup_day') === day) return;
+  try{
+    const name = 'backup_' + day + '.json';
+    if(!(await gdFindId(name))){
+      const prev = await gdRead('clinic-data.json');
+      if(prev) await gdWrite(name, prev);
+    }
+    lsSet('clinic_gd_backup_day', day, true);
+    await gdPruneBackups();
+  }catch(e){ console.warn('daily backup', e); }
+}
+async function gdListBackups(){
+  const q = encodeURIComponent("name contains 'backup_'");
+  const r = await gdFetch(`${GD_API()}/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime,size)&pageSize=200`);
+  if(!r.ok) throw new Error('Drive HTTP ' + r.status);
+  const j = await r.json();
+  return (j.files || []).map(f => { const m = /backup_(\d{4}-\d{2}-\d{2})/.exec(f.name || ''); return m ? Object.assign({ date: m[1], before: /before-restore/.test(f.name) }, f) : null; })
+    .filter(Boolean).sort((a, b) => (b.name > a.name ? 1 : -1));
+}
+async function gdPruneBackups(){
+  const cut = new Date(); cut.setDate(cut.getDate() - GD_BACKUP_DAYS);
+  const cutIso = cut.toISOString().slice(0, 10);
+  const list = await gdListBackups();
+  for(const f of list){
+    if(f.date < cutIso){
+      try{ await gdFetch(`${GD_API()}/drive/v3/files/${f.id}`, { method: 'DELETE' }); if(gdIds[f.name]){ delete gdIds[f.name]; gdSaveIds(); } }catch(e){}
+    }
+  }
+}
+function backupSummary(d){
+  const ents = d.entries || {};
+  const withQty = Object.keys(ents).filter(k => { const e = ents[k]; return e && Array.isArray(e.b) && e.b.some(b => (Number(parseQty(b.q)) || 0) > 0); }).length;
+  return { withQty, custom: (d.customItems || []).length, invoices: (d.companyInvoices || []).length, payments: (d.companyPayments || []).length, companies: (d.companiesList || []).length, updatedAt: Number(d.updatedAt) || 0 };
+}
+async function openBackupsModal(){
+  $('sheet').className = 'sheet';
+  $('sheet').innerHTML = `<h2 id="mTitle">♻️ النسخ الاحتياطية اليومية</h2><p class="hint">⏳ جاري تحميل القايمة من Google Drive...</p>`;
+  $('scrim').classList.add('open');
+  if(getCloudSyncProvider() !== 'gdrive' || !lsGet('clinic_gd_connected')){
+    $('sheet').innerHTML = `<h2 id="mTitle">♻️ النسخ الاحتياطية اليومية</h2><p class="hint">لازم البرنامج يكون مربوط بـ Google Drive الأول.</p><div class="actions"><button class="btn primary" id="bkClose" type="button">تم</button></div>`;
+    $('bkClose').onclick = closeSheet; return;
+  }
+  let list = [];
+  try{
+    if(!gdTokenValid()) await gdRequestToken('');
+    await gdDailyBackup();
+    list = await gdListBackups();
+  }catch(e){
+    $('sheet').innerHTML = `<h2 id="mTitle">♻️ النسخ الاحتياطية اليومية</h2><p class="hint">⚠️ تعذر الوصول لـ Google Drive: ${esc(e.message || '')}</p><div class="actions"><button class="btn primary" id="bkClose" type="button">تم</button></div>`;
+    $('bkClose').onclick = closeSheet; return;
+  }
+  const dayName = iso => WEEKDAYS_AR[new Date(iso + 'T12:00:00').getDay()];
+  let h = `<h2 id="mTitle">♻️ النسخ الاحتياطية اليومية</h2>
+    <p class="hint">كل يوم البرنامج بيحفظ نسخة من البيانات زي ما كانت في بداية اليوم، وبيحتفظ بآخر ${GD_BACKUP_DAYS} يوم. لو حصل غلط، رجّع البرنامج لأي يوم منهم.</p>
+    <div style="max-height:60vh;overflow-y:auto;border:1px solid var(--line);border-radius:12px">`;
+  if(!list.length) h += `<div style="padding:20px;text-align:center;color:var(--muted)">لسه مفيش نسخ — أول نسخة بتتعمل مع أول حفظ النهارده</div>`;
+  list.forEach(f => {
+    h += `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)">
+      <div><div style="font-weight:800">${f.before ? '🛟 قبل الاسترجاع — ' : '📅 '}${dayName(f.date)} ${esc(f.date)}</div>
+      <div style="font-size:.74rem;color:var(--muted)">اتحفظت: ${f.modifiedTime ? auditTime(Date.parse(f.modifiedTime)) : '—'}</div></div>
+      <button type="button" class="btn small ghost bk-restore" data-id="${f.id}" data-date="${esc(f.date)}">♻️ استرجاع</button></div>`;
+  });
+  h += `</div><div class="actions"><button class="btn primary" id="bkClose" type="button">تم</button></div>`;
+  $('sheet').innerHTML = h;
+  $('bkClose').onclick = closeSheet;
+  $('sheet').querySelectorAll('.bk-restore').forEach(b => b.onclick = () => restoreBackup(b.dataset.id, b.dataset.date));
+}
+async function restoreBackup(fileId, date){
+  let data;
+  try{
+    const r = await gdFetch(`${GD_API()}/drive/v3/files/${fileId}?alt=media`);
+    if(!r.ok) throw new Error('Drive HTTP ' + r.status);
+    data = JSON.parse(await r.text());
+  }catch(e){ toast('⚠️ تعذر قراءة النسخة: ' + (e.message || e)); return; }
+  const a = backupSummary(data);
+  const cur = backupSummary({ entries, customItems, companyInvoices, companyPayments, companiesList });
+  if(!confirm('♻️ استرجاع نسخة يوم ' + date + '\n\n' +
+    '                النسخة    ←    الحالي\n' +
+    '📦 أصناف ليها كمية:  ' + a.withQty + '   ←   ' + cur.withQty + '\n' +
+    '🏷️ أصناف مضافة:     ' + a.custom + '   ←   ' + cur.custom + '\n' +
+    '🧾 فواتير:           ' + a.invoices + '   ←   ' + cur.invoices + '\n' +
+    '💵 مدفوعات:          ' + a.payments + '   ←   ' + cur.payments + '\n\n' +
+    'البرنامج هيرجع زي ما كان اليوم ده على كل الأجهزة.\nقبل الاسترجاع هيتحفظ الوضع الحالي كنسخة «قبل الاسترجاع» عشان لو غيّرت رأيك.\n\nموافق؟')) return;
+  try{
+    toast('⏳ جاري الاسترجاع...');
+    await pushClinicDataToCloud(false);
+    const now = await gdRead('clinic-data.json');
+    if(now){ const t = new Date(); await gdWrite('backup_' + getTodayIso() + '_before-restore-' + String(t.getHours()).padStart(2, '0') + String(t.getMinutes()).padStart(2, '0') + '.json', now); }
+    applyCloudData(data);
+    logAudit('item', '♻️ استرجاع النسخة الاحتياطية بتاعة يوم ' + date);
+    lsSet('clinic_local_updated_at', String(Date.now()));
+    cloudDirty = true;
+    saveLocal(true);
+    await pushClinicDataToCloud(false);
+    closeSheet(); render();
+    toast('✅ البرنامج رجع لنسخة يوم ' + date);
+  }catch(e){ toast('⚠️ الاسترجاع ما كملش: ' + (e.message || e)); }
+}
+
 /* ---------- Live Cloud Sync Engine ---------- */
 const DEFAULT_CLOUD_SYNC_KEY = 'dedfaed';
 
@@ -1650,6 +1754,7 @@ async function pushClinicDataToCloud(showToast = false, keepAlive = false) {
     }
 
     if (provider === 'gdrive') {
+      if (!keepAlive) await gdDailyBackup();
       await gdWrite('clinic-data.json', fetchOptions.body, keepAlive);
     } else {
       const res = await fetch(url, fetchOptions);
@@ -6613,6 +6718,7 @@ function openSettingsSheet(){
   h+='<div class="line"><span>إشعارات سطح المكتب (مفعلة تلقائياً ✅)</span><button class="btn small" id="sTestNotifBtn" type="button">🔔 تجربة الإشعار</button></div>';
   h+='<div class="line"><span>تجربة الصوت العالي المستمر للتنبيهات</span><button class="btn small" id="sTestSoundBtn" type="button">🔊 تجربة الصوت</button></div>';
   h+='<div class="line" style="border:1.5px solid var(--brand);border-radius:12px"><span>🔔 التنبيهات (الأساسية + تنبيهاتك)</span><button class="btn small primary" id="sAlerts" type="button">إدارة التنبيهات ('+(5+customAlerts.length)+')</button></div>';
+  h+='<div class="line"><span>♻️ النسخ الاحتياطية اليومية (آخر 14 يوم على Drive)</span><button class="btn small" id="sBackups" type="button">عرض / استرجاع</button></div>';
   h+='<div class="line"><span>سجل التعديلات (مين غيّر إيه)</span><button class="btn small" id="sAuditLog" type="button">📜 عرض السجل</button></div>';
   h+='<div class="line"><span>نسخة احتياطية (JSON)</span><button class="btn small" id="expJson" type="button">تنزيل</button></div>';
   h+='<div class="line"><span>جدول للإكسيل (CSV)</span><button class="btn small" id="expCsv" type="button">تنزيل</button></div>';
@@ -6654,6 +6760,7 @@ function openSettingsSheet(){
   $('sManageStaff').onclick=()=>{ closeSheet(); openStaffManager(true); };
   if($('sAuditLog')) $('sAuditLog').onclick=()=>openAuditLogModal();
   if($('sAlerts')) $('sAlerts').onclick=()=>openAlertsSettings();
+  if($('sBackups')) $('sBackups').onclick=()=>openBackupsModal();
   $('sManageCompanies').onclick=()=>{ closeSheet(); openCompanyManagerModal(true); };
   $('sBrandBtn').onclick=()=>{ closeSheet(); openClinicBrandModal(); };
   $('sAddItem').onclick=()=>{ closeSheet(); openAddNewItemModal(); };
@@ -7281,7 +7388,7 @@ if(!currentSession || !currentSession.staff){
 
 /* ---------- Phone Back button: go back ONE step (previous window / previous tab), never straight to the home screen ---------- */
 const NavStack = (function(){
-  const OPENERS = ['openCloudSyncModal','openMarkOrderPlacedModal','openPurchaseConfirmModal','openCompanyManagerModal','openClinicBrandModal','openInvoiceUploadModal','openCompanyLedgerModal','openAddPaymentModal','openInvoicePhotoLightbox','openItem','openAddNewItemModal','openRenameModal','openImageLightbox','openSettingsSheet','openAuditLogModal','openAlertsDashboard','openAlertsSettings','openCustomAlertForm'];
+  const OPENERS = ['openCloudSyncModal','openMarkOrderPlacedModal','openPurchaseConfirmModal','openCompanyManagerModal','openClinicBrandModal','openInvoiceUploadModal','openCompanyLedgerModal','openAddPaymentModal','openInvoicePhotoLightbox','openItem','openAddNewItemModal','openRenameModal','openImageLightbox','openSettingsSheet','openAuditLogModal','openAlertsDashboard','openAlertsSettings','openCustomAlertForm','openBackupsModal'];
   const zoomEl = () => document.getElementById('zoomViewer');
   const loginOpen = () => { const l = $('loginModal'); return !!(l && l.style.display === 'flex' && $('btnCancelLogin')); };
   const scrimOpen = () => $('scrim').classList.contains('open');
