@@ -592,6 +592,56 @@ function playStrongAlertSound(type = 'urgent') {
   }
 }
 
+/* Phones/tablets block sound until the user touches the screen once, and Web Audio is unreliable there.
+   So the alarm is a real audio clip (generated here, no download) played by an <audio> element that is
+   unlocked on the first tap; if the alarm starts before any tap, it begins on the first touch. */
+const AlarmAudio = (() => {
+  let el = null, unlocked = false, wantType = null;
+  const urls = {};
+  function clip(type){
+    if(urls[type]) return urls[type];
+    const sr = 22050, len = Math.floor(sr * 2.1), d = new Float32Array(len);
+    const tone = (t0, dur, f, shape, amp) => {
+      const a = Math.floor(t0 * sr), n = Math.floor(dur * sr);
+      for(let i = 0; i < n && a + i < len; i++){
+        const t = i / sr, ph = (t * f) % 1;
+        let v = shape === 'saw' ? 2 * ph - 1 : shape === 'sq' ? (ph < .5 ? 1 : -1) : 1 - 4 * Math.abs(ph - .5);
+        d[a + i] += v * amp * Math.exp(-3.2 * t / dur) * Math.min(1, i / 60);
+      }
+    };
+    if(type === 'urgent') [980,1320,980,1320,980,1320,1560].forEach((f,i) => { tone(i*.2, .19, f, 'saw', .55); tone(i*.2, .18, f*1.5, 'sq', .22); });
+    else if(type === 'alarm') [660,880,1175,880,1175,1480].forEach((f,i) => tone(i*.22, .21, f, 'saw', .7));
+    else [587.33,880,1174.66,1479.98,1760].forEach((f,i) => tone(i*.18, .35, f, 'tri', .8));
+    const buf = new ArrayBuffer(44 + len * 2), v = new DataView(buf);
+    const w = (o, str) => { for(let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+    w(0,'RIFF'); v.setUint32(4, 36 + len*2, true); w(8,'WAVE'); w(12,'fmt '); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+    v.setUint32(24,sr,true); v.setUint32(28,sr*2,true); v.setUint16(32,2,true); v.setUint16(34,16,true); w(36,'data'); v.setUint32(40,len*2,true);
+    for(let i = 0; i < len; i++){ const x = Math.max(-1, Math.min(1, d[i])); v.setInt16(44 + i*2, x * 32767, true); }
+    return (urls[type] = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
+  }
+  function ensure(){ if(!el){ el = new Audio(); el.preload = 'auto'; el.setAttribute('playsinline', ''); } return el; }
+  function play(type, loop){
+    const a = ensure(); const u = clip(type);
+    if(a.src !== u) a.src = u;
+    a.loop = !!loop; a.muted = false; a.volume = 1;
+    try{ a.currentTime = 0; }catch(e){}
+    wantType = loop ? type : null;
+    return a.play().then(() => { unlocked = true; return true; }).catch(() => false);
+  }
+  function stop(){ wantType = null; if(el){ el.pause(); el.loop = false; } }
+  // first tap anywhere: unlock audio (and start an alarm that was waiting for it)
+  function onUserTap(){
+    if(wantType){ play(wantType, true); return; }
+    if(unlocked) return;
+    const a = ensure(); a.src = clip('chime'); a.muted = true;
+    a.play().then(() => { a.pause(); a.muted = false; unlocked = true; }).catch(() => { a.muted = false; });
+  }
+  document.addEventListener('click', onUserTap);
+  document.addEventListener('keydown', onUserTap);
+  return { play, stop, get unlocked(){ return unlocked; }, get playing(){ return !!(el && !el.paused); } };
+})();
+let alarmVibeTimer = null;
+
 /* Continuous looping alarm until manually stopped */
 function startContinuousAlertSound(type = 'urgent', reason = '') {
   currentAlarmReason = reason || 'تنبيه عاجل في العيادة';
@@ -610,29 +660,28 @@ function startContinuousAlertSound(type = 'urgent', reason = '') {
   updateTestSoundBtnState(true);
 
   // Stop any existing loop first
-  if (activeAlertLoopTimer) clearInterval(activeAlertLoopTimer);
+  if (activeAlertLoopTimer) { clearInterval(activeAlertLoopTimer); activeAlertLoopTimer = null; }
 
-  // Play immediately
-  playStrongAlertSound(type);
-
-  // Loop continuously every 2.1 seconds until manually stopped
-  activeAlertLoopTimer = setInterval(() => {
-    if (!isSoundAlarmActive) {
-      clearInterval(activeAlertLoopTimer);
-      activeAlertLoopTimer = null;
-      return;
-    }
-    playStrongAlertSound(type);
-  }, 2100);
+  // Loud looping clip until stopped (starts on the first touch if the phone has not been touched yet)
+  AlarmAudio.play(type, true).then(ok => {
+    if(!ok && isSoundAlarmActive && $('activeSoundBarSub')) $('activeSoundBarSub').textContent = currentAlarmReason + ' — 🔇 المس الشاشة لتشغيل الصوت';
+  });
+  // phones: vibrate along with the sound
+  clearInterval(alarmVibeTimer);
+  const vibe = () => { try{ if(navigator.vibrate) navigator.vibrate([500, 200, 500, 200, 800]); }catch(e){} };
+  vibe(); alarmVibeTimer = setInterval(() => { if(!isSoundAlarmActive){ clearInterval(alarmVibeTimer); return; } vibe(); }, 4000);
 }
 
 function stopContinuousAlertSound() {
-  const wasActive = isSoundAlarmActive || !!activeAlertLoopTimer;
+  const wasActive = isSoundAlarmActive || !!activeAlertLoopTimer || !!alarmVibeTimer;
   isSoundAlarmActive = false;
   if (activeAlertLoopTimer) {
     clearInterval(activeAlertLoopTimer);
     activeAlertLoopTimer = null;
   }
+  AlarmAudio.stop();
+  clearInterval(alarmVibeTimer); alarmVibeTimer = null;
+  try{ if(navigator.vibrate) navigator.vibrate(0); }catch(e){}
   const bar = $('activeSoundAlarmBar');
   if (bar) bar.style.display = 'none';
 
@@ -1859,15 +1908,8 @@ function loadLocal(){
   const cl = lsGet('clinic_logo'); if(cl) clinicLogo = cl;
   try{
     const sess = sessionStorage.getItem('clinic_session');
-    if(sess) currentSession = JSON.parse(sess);
-    else {
-      // the app was closed (e.g. phone Back button) and reopened: keep the staff signed in for 14h
-      const ls = JSON.parse(lsGet('clinic_session_ls') || 'null');
-      if(ls && ls.staff && ls.ts && (Date.now() - ls.ts) < 14 * 3600 * 1000){
-        currentSession = { staff: ls.staff, date: ls.date };
-        sessionStorage.setItem('clinic_session', JSON.stringify(currentSession));
-      }
-    }
+    if(sess) currentSession = JSON.parse(sess);   // survives a refresh only; closing the app = choose the name again
+    try{ localStorage.removeItem('clinic_session_ls'); }catch(e){}
   }catch(e){}
 }
 function saveLocal(skipCloud = false){
@@ -3629,13 +3671,32 @@ function sendDesktopNotification(title, body, tag = '') {
     renotify: true
   };
 
-  // Only dispatch system notification if already granted - NEVER nag the user with popups!
-  if (Notification.permission === 'granted') {
-    try {
-      return new Notification(title, options);
-    } catch(e) {}
-  }
+  if (Notification.permission !== 'granted') return;
+  options.vibrate = [400, 150, 400];
+  options.requireInteraction = true;
+  options.badge = 'icons/favicon.png';
+  if (!options.icon) options.icon = 'icons/icon-192.png';
+  // Android/tablets only show notifications through the service worker; desktop falls back to the classic API
+  const viaSW = ('serviceWorker' in navigator) ? navigator.serviceWorker.getRegistration().then(reg => reg ? reg.showNotification(title, options).then(() => true) : false).catch(() => false) : Promise.resolve(false);
+  viaSW.then(ok => { if(!ok){ try { new Notification(title, options); } catch(e) {} } });
 }
+// ask for notification permission once per device, on a tap (phones only allow asking from a tap)
+function askNotifPermissionOnTap(){
+  if (!('Notification' in window) || Notification.permission !== 'default') return;
+  if (lsGet('clinic_notif_asked')) return;
+  const h = () => {
+    document.removeEventListener('click', h, true);
+    if (!(currentSession && currentSession.staff)) { document.addEventListener('click', h, true); return; }
+    lsSet('clinic_notif_asked', '1', true);
+    try {
+      Notification.requestPermission().then(p => {
+        if (p === 'granted') { toast('🔔 تم تفعيل الإشعارات على الجهاز ده'); sendDesktopNotification('جرد العيادة 🔔', 'الإشعارات شغالة على الجهاز ده ✅', 'notif-on'); }
+      }).catch(() => {});
+    } catch(e) {}
+  };
+  document.addEventListener('click', h, true);
+}
+askNotifPermissionOnTap();
 
 function checkOrderOverdueReminder() {
   const placedCompanies = Object.keys(placedOrders);
@@ -6196,7 +6257,6 @@ function openLoginModal(canCancel = false) {
 
       currentSession = { staff: staffName, date: invDate };
       sessionStorage.setItem('clinic_session', JSON.stringify(currentSession));
-      lsSet('clinic_session_ls', JSON.stringify({ staff: staffName, date: invDate, ts: Date.now() }), true);
       $('loginModal').style.display = 'none';
       render();
       initAutoNotifications();
@@ -6371,7 +6431,9 @@ function openSettingsSheet(){
   $('sBrandBtn').onclick=()=>{ closeSheet(); openClinicBrandModal(); };
   $('sAddItem').onclick=()=>{ closeSheet(); openAddNewItemModal(); };
   $('sTestNotifBtn').onclick=()=>{
-    if ('Notification' in window && Notification.permission !== 'granted') {
+    if (!('Notification' in window)) { toast('المتصفح ده مش بيدعم الإشعارات — افتح البرنامج من Chrome'); return; }
+    if (Notification.permission === 'denied') { toast('⚠️ الإشعارات مقفولة للموقع ده: من علامة القفل 🔒 جنب اللينك ← الأذونات ← الإشعارات ← سماح'); return; }
+    if (Notification.permission !== 'granted') {
       Notification.requestPermission().then(p => {
         if (p === 'granted') {
           sendDesktopNotification('جرد العيادة 🔔', 'الإشعارات مفعلة وتعمل بنجاح على هذا الجهاز تلقائياً!', 'test-notification');
@@ -6382,7 +6444,7 @@ function openSettingsSheet(){
       }).catch(() => {});
     } else {
       sendDesktopNotification('جرد العيادة 🔔', 'الإشعارات مفعلة وتعمل بنجاح على هذا الجهاز تلقائياً!', 'test-notification');
-      playStrongAlertSound('chime');
+      AlarmAudio.play('chime', false);
       toast('تم إرسال إشعار تجريبي لسطح المكتب 🔔');
     }
   };

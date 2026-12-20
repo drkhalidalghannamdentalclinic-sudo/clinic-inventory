@@ -1,6 +1,6 @@
 // Offline support for the clinic inventory app.
 // Bump VERSION whenever index.html changes so phones and PCs pick up the update.
-const VERSION = 'clinic-inv-v18';
+const VERSION = 'clinic-inv-v19';
 const SHELL = ['./', './index.html', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
   './icons/apple-touch-icon.png', './icons/favicon.png'];
@@ -25,4 +25,13 @@ self.addEventListener('fetch', e => {
     return;
   }
   e.respondWith(caches.match(req).then(hit => hit || fetch(req)));
+});
+
+// tapping a notification brings the app to the front (or opens it)
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+    for (const c of list) { if (c.url.includes('/clinic-inventory/') && !c.url.includes('/pricing/') && 'focus' in c) return c.focus(); }
+    return self.clients.openWindow('./');
+  }));
 });
