@@ -460,6 +460,7 @@ let customItems = [];      // user-added items [{id, n, u, m, e}]
 let postponedItems = {};   // id -> { at: timestamp, date: 'YYYY-MM-DD' }
 let companiesList = ['شركة الدلتا للمستلزمات', 'شركة الفجر تيدينت', 'شركة الرواد للأسنان', 'شركة الأمل الطبية'];
 let itemCompanies = {};    // id -> companyName
+let itemAliases = {};      // normalized invoice name -> item id (learned from user confirmations)
 let placedOrders = {};     // companyName -> { at: timestamp, date: string, staff: string, itemIds: number[] }
 let orderCompFilter = '';  // filter order list by company name ('' = all)
 let clinicName = 'جرد العيادة';
@@ -757,6 +758,141 @@ const ImgStore = (() => {
   return { hydrated, sync, slots, lsEntries, lsCustom, lsInvoices, cloudEntries, noImg };
 })();
 
+/* ---------- smart item matching (invoice names -> catalog items) ---------- */
+const MATCH_SYN = [
+  ['composite','كومبوزيت','كمبوزيت','كومبوزيت','كومبوسيت','composit'],
+  ['flowable','فلوابل','فلو','flow','فلوبل'],
+  ['bond','بوند','bonding','لاصق'],
+  ['etch','ايتش','اتش','etching','etchant'],
+  ['file','files','فايل','فايلات','فايلز'],
+  ['gutta','gatta','جوتا','جتا','جاتا','جوتابركا','جاتابركا'],
+  ['percha','بركا','برشا'],
+  ['paper','ورق','بيبر'],
+  ['point','points','بوينت','بوينتات','سن'],
+  ['gloves','glove','جوانتي','جوانتيات','جوانتى','قفاز','قفازات'],
+  ['nitrile','نيتريل','نايترايل'],
+  ['latex','لاتكس'],
+  ['mask','masks','ماسك','ماسكات','كمامه','كمامات'],
+  ['floss','فلوس','خيط'],
+  ['suture','sutures','خيط','جراحي','جراحى'],
+  ['gauze','شاش'],
+  ['cotton','قطن'],
+  ['alcohol','كحول'],
+  ['saline','سالاين','محلول'],
+  ['wedge','wedges','ويدج','ويدجات'],
+  ['disc','discs','ديسك','ديسكات','قرص'],
+  ['cement','سيمنت','اسمنت','سمنت'],
+  ['ionomer','ايونومر','أيونومر'],
+  ['glass','جلاس'],
+  ['rubber','رابر','ربر'],
+  ['dam','دام'],
+  ['wire','wires','واير','اسلاك','سلك'],
+  ['bracket','brackets','براكيت','براكيتات'],
+  ['tube','tubes','تيوب'],
+  ['elastic','elastics','الاستيك','ايلاستيك'],
+  ['syringe','syringes','سرنجه','سرنجات','سرنجة','سرنجه'],
+  ['needle','needles','ابره','ابر','إبرة'],
+  ['anesthetic','anaesthetic','بنج','مخدر'],
+  ['sealer','سيلر'],
+  ['matrix','باند','ماتركس'],
+  ['impression','مقاس','انطباع'],
+  ['alginate','الجينيت','الجينات'],
+  ['polish','polishing','تلميع','بولش'],
+  ['strip','strips','شرائط','شريط'],
+  ['post','بوست','posts'],
+  ['fiber','فايبر','fibre'],
+  ['towel','towels','تاول','مناديل'],
+  ['spray','سبراي'],
+  ['gown','جاون','gowns'],
+  ['cup','cups','كوب','اكواب'],
+  ['edta','اديتا'],
+  ['hypochlorite','هيبوكلورايت','كلور','clorox'],
+  ['chlorhexidine','كلوروهيكسدين','chx'],
+  ['bleaching','whitening','تبييض','تبيض'],
+  ['kit','طقم','كيت'],
+  ['dental','اسنان','سنان','اسنانى'],
+  ['fuji','فوجي','فوجى','فوجي'],
+  ['capsule','capsules','كبسوله','كبسولات','كبسولة'],
+  ['u','upper','اعلي','علوي','علوى','فوق'],
+  ['l','lower','اسفل','سفلي','سفلى','تحت'],
+  ['wood','wooden','خشب'],
+  ['orange','برتقالي','برتقالى'],
+];
+const MATCH_STOP = new Set(['من','في','على','مع','او','أو','و','box','pcs','pc','pack','علبه','علبة','عبوه','عبوة','باكت','قطعه','قطعة','حبه','حبة','عدد','نوع','size','مقاس','the','of','and','for','ml','gm','mg']);
+const _synMap = (() => { const m = new Map(); MATCH_SYN.forEach(g => g.forEach(w => m.set(normAr(w), normAr(g[0])))); return m; })();
+function normAr(s){
+  return String(s == null ? '' : s).toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
+    .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+    .replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d));
+}
+function matchTokens(name){
+  let s = normAr(name).replace(/([a-z]+\d+[a-z]*)\s+([a-z]{1,3})\b/g, '$1$2').replace(/\b(\d+)\s*%/g, '$1pct ');
+  s = s.replace(/[^a-z0-9\u0600-\u06FF]+/g, ' ');
+  const out = [];
+  s.split(' ').forEach(t => {
+    if(!t || MATCH_STOP.has(t)) return;
+    const c = _synMap.get(t) || t;
+    if(!out.includes(c)) out.push(c);
+  });
+  return out;
+}
+const isCritTok = t => /\d/.test(t) || t === 'u' || t === 'l';
+function _trigrams(str){ const s = normAr(str).replace(/[^a-z0-9\u0600-\u06FF]/g, ''); const g = new Set(); for(let i = 0; i < s.length - 2; i++) g.add(s.substr(i, 3)); return g; }
+function _dice(a, b){ if(!a.size || !b.size) return 0; let c = 0; a.forEach(x => { if(b.has(x)) c++; }); return 2 * c / (a.size + b.size); }
+let _matchIdx = null, _matchIdxKey = '';
+function _buildMatchIndex(){
+  const items = getAllItems();
+  const key = items.length + ':' + Object.keys(entries).filter(k => entries[k] && entries[k].customName).length;
+  if(_matchIdx && key === _matchIdxKey) return _matchIdx;
+  const df = new Map(), rows = items.map(it => { const nm = getItemName(it); const toks = matchTokens(nm); toks.forEach(t => df.set(t, (df.get(t) || 0) + 1)); return { it, nm, toks, tri: _trigrams(nm) }; });
+  const N = Math.max(1, rows.length);
+  const w = t => Math.log(1 + N / (df.get(t) || 0.5));
+  _matchIdx = { rows, w }; _matchIdxKey = key; return _matchIdx;
+}
+// returns top candidates [{it, score}] sorted; score in 0..1
+function rankItemMatches(name, limit = 5){
+  const q = matchTokens(name); if(!q.length) return [];
+  const { rows, w } = _buildMatchIndex();
+  const qt = _trigrams(name), qCrit = q.filter(isCritTok);
+  const res = rows.map(r => {
+    const set = new Set(r.toks); let common = 0, wq = 0, wr = 0;
+    q.forEach(t => { wq += w(t); if(set.has(t)) common += w(t); });
+    r.toks.forEach(t => { wr += w(t); });
+    const tokScore = (wq + wr) ? 2 * common / (wq + wr) : 0;
+    let score = Math.max(tokScore, 0.9 * _dice(qt, r.tri));
+    const rCrit = r.toks.filter(isCritTok);
+    if(qCrit.length && rCrit.length){
+      const same = qCrit.length === rCrit.length && qCrit.every(t => rCrit.includes(t));
+      const sub = qCrit.every(t => rCrit.includes(t)) || rCrit.every(t => qCrit.includes(t));
+      score *= same ? 1 : (sub ? 0.85 : 0.25);   // sizes / colors / strengths must agree
+    }
+    return { it: r.it, score };
+  }).filter(x => x.score > 0.2).sort((a, b) => b.score - a.score);
+  return res.slice(0, limit);
+}
+// decision: {id, level:'alias'|'high'|'maybe'|'none', cands}
+function resolveInvoiceItem(name){
+  const key = normAr(name).replace(/\s+/g, ' ').trim();
+  const cands = rankItemMatches(name, 5);
+  if(itemAliases[key] != null && getAllItems().some(x => x.id === itemAliases[key])) return { id: itemAliases[key], level: 'alias', cands };
+  if(!cands.length) return { id: null, level: 'none', cands };
+  const top = cands[0], second = cands[1] ? cands[1].score : 0;
+  if(top.score >= 0.72 && top.score - second >= 0.1) return { id: top.it.id, level: 'high', cands };
+  if(top.score >= 0.45) return { id: top.it.id, level: 'maybe', cands };
+  return { id: null, level: 'none', cands };
+}
+function rememberAlias(name, id){
+  const key = normAr(name).replace(/\s+/g, ' ').trim();
+  if(!key || id == null) return;
+  if(itemAliases[key] !== id){
+    itemAliases[key] = id;
+    lsSet('clinic_item_aliases', JSON.stringify(itemAliases), true);
+    lsSet('clinic_local_updated_at', String(Date.now())); cloudDirty = true; triggerCloudSyncDebounced();
+  }
+}
+
 /* ---------- Live Cloud Sync Engine ---------- */
 const DEFAULT_CLOUD_SYNC_KEY = 'dedfaed';
 
@@ -857,7 +993,7 @@ function updateCloudSyncStatusIndicator(state, timestamp = null, errorMsg = '') 
 /* ---------- Google Drive sync (hidden app folder: free, private, no card) ---------- */
 // One-time setup: paste the OAuth *Web* client ID (public, safe to commit) from Google Cloud Console.
 const GOOGLE_CLIENT_ID = '66755429991-l5l6ibo3gbkamgqep67dg4ernvqt7oom.apps.googleusercontent.com';
-const GD_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+const GD_SCOPE = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email';
 const GD_API = () => window.__GD_BASE || 'https://www.googleapis.com';
 let gdToken = null, gdExpires = 0, gdClient = null, gdReauthArmed = false;
 try{   // reuse the token across reloads/tabs while it is still valid (about 1 hour), so refreshing never asks to sign in again
@@ -876,33 +1012,85 @@ function gdLoadScript(){
   });
 }
 // prompt: '' = silent when already granted, 'consent' = first connection. Needs a user gesture if a popup is required.
+// The remembered e-mail is passed as a hint so Google never shows the account chooser.
 function gdRequestToken(prompt){
   return gdLoadScript().then(() => new Promise((res, rej) => {
     if(!gdClient) gdClient = google.accounts.oauth2.initTokenClient({ client_id: GOOGLE_CLIENT_ID, scope: GD_SCOPE, callback: () => {}, error_callback: () => {} });
     gdClient.callback = r => {
-      if(r && r.access_token){ gdToken = r.access_token; gdExpires = Date.now() + ((r.expires_in || 3600) - 120) * 1000; lsSet('clinic_gd_connected', '1', true); lsSet('clinic_gd_tok', JSON.stringify({ t: gdToken, exp: gdExpires }), true); res(gdToken); }
-      else rej(new Error((r && r.error) || 'auth'));
+      if(r && r.access_token){
+        gdToken = r.access_token; gdExpires = Date.now() + ((r.expires_in || 3600) - 120) * 1000;
+        lsSet('clinic_gd_connected', '1', true); lsSet('clinic_gd_tok', JSON.stringify({ t: gdToken, exp: gdExpires }), true);
+        lsSet('clinic_gd_last_err', '', true); gdUpdateBanner(); gdScheduleExpiry(); gdFetchEmail();
+        res(gdToken);
+      } else { lsSet('clinic_gd_last_err', String((r && r.error) || 'auth'), true); rej(new Error((r && r.error) || 'auth')); }
     };
-    gdClient.error_callback = e => rej(new Error((e && e.type) || 'auth'));
-    gdClient.requestAccessToken({ prompt });
+    gdClient.error_callback = e => { lsSet('clinic_gd_last_err', String((e && e.type) || 'auth'), true); rej(new Error((e && e.type) || 'auth')); };
+    const cfg = { prompt };
+    const em = lsGet('clinic_gd_email'); if(em) cfg.hint = em;
+    gdClient.requestAccessToken(cfg);
   }));
 }
-// token expired (they last ~1h): try ONE silent renewal per browser session on the next tap (no account chooser).
-// If Google needs a visible sign-in, we stop and wait for the user to press the sync button; never nag on every refresh.
-function gdArmReauth(){
-  if(gdReauthArmed || !GOOGLE_CLIENT_ID || !lsGet('clinic_gd_connected')) return;
-  let tried = false; try{ tried = sessionStorage.getItem('clinic_gd_silent_tried') === '1'; }catch(e){}
-  updateCloudSyncStatusIndicator('error', null, 'NEEDS_AUTH');
-  if(tried) return;
-  gdReauthArmed = true;
-  const h = async () => {
-    document.removeEventListener('pointerdown', h, true);
-    gdReauthArmed = false;
-    try{ sessionStorage.setItem('clinic_gd_silent_tried', '1'); }catch(e){}
-    try{ await gdRequestToken('none'); pullClinicDataFromCloud(true); }catch(e){}
-  };
-  document.addEventListener('pointerdown', h, true);
+function gdFetchEmail(){
+  if(lsGet('clinic_gd_email') || !gdToken) return;
+  fetch((window.__GD_BASE || 'https://www.googleapis.com') + '/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + gdToken } })
+    .then(r => r.ok ? r.json() : null).then(j => { if(j && j.email) lsSet('clinic_gd_email', j.email, true); }).catch(() => {});
 }
+const gdTokenValid = () => !!(gdToken && Date.now() < gdExpires);
+// Banner: always visible while Drive sync is paused, one tap renews it (a tap is the gesture Google needs).
+function gdUpdateBanner(){
+  let b = document.getElementById('gdBanner');
+  const need = !!(GOOGLE_CLIENT_ID && lsGet('clinic_gd_connected') && getCloudSyncProvider() === 'gdrive' && !gdTokenValid());
+  if(!need){ if(b) b.remove(); return; }
+  if(!b){
+    b = document.createElement('div'); b.id = 'gdBanner';
+    b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;background:#c77700;color:#fff;font-weight:800;font-size:.85rem;text-align:center;padding:8px 10px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.25)';
+    b.onclick = () => gdReconnectNow(true);
+    document.body.appendChild(b);
+  }
+  const er = lsGet('clinic_gd_last_err');
+  b.textContent = '☁️ المزامنة متوقفة — المس هنا لإعادة الربط' + (er ? ' (' + er + ')' : '');
+}
+let gdBusy = false;
+async function gdReconnectNow(manual){
+  if(gdBusy) return; gdBusy = true;
+  try{
+    await gdRequestToken('');
+    lsSet('clinic_gd_last_try', String(Date.now()), true);
+    if(manual) toast('✅ تم تجديد ربط Google Drive');
+    pullClinicDataFromCloud(true);
+  }catch(e){
+    lsSet('clinic_gd_last_try', String(Date.now()), true);
+    if(manual){
+      try{ await gdRequestToken('consent'); toast('✅ تم ربط Google Drive'); pullClinicDataFromCloud(true); }catch(e2){ toast('⚠️ لم يتم الربط: ' + (e2.message || e.message || 'auth')); }
+    }
+  }finally{ gdBusy = false; gdUpdateBanner(); }
+}
+let gdExpTimer = null;
+function gdScheduleExpiry(){
+  clearTimeout(gdExpTimer);
+  if(!gdToken) return;
+  gdExpTimer = setTimeout(() => { gdUpdateBanner(); gdArmReauth(); }, Math.max(1000, gdExpires - Date.now() + 500));
+}
+// token expired (they last ~1h): renew on the user's next tap; if it fails, retry on a later tap (no more than once per 90 s).
+function gdArmReauth(){
+  if(!GOOGLE_CLIENT_ID || !lsGet('clinic_gd_connected')) return;
+  updateCloudSyncStatusIndicator('error', null, 'NEEDS_AUTH');
+  gdUpdateBanner();
+  if(gdReauthArmed) return;
+  gdReauthArmed = true;
+  const h = async (ev) => {
+    if(ev && ev.target && ev.target.closest && ev.target.closest('#gdBanner')) return;   // banner has its own handler
+    if(gdTokenValid()){ document.removeEventListener('click', h, true); gdReauthArmed = false; return; }
+    const last = Number(lsGet('clinic_gd_last_try') || 0);
+    if(Date.now() - last < 90000) return;
+    document.removeEventListener('click', h, true); gdReauthArmed = false;
+    await gdReconnectNow(false);
+    if(!gdTokenValid()) gdArmReauth();
+  };
+  document.addEventListener('click', h, true);
+}
+document.addEventListener('visibilitychange', () => { if(!document.hidden && lsGet('clinic_gd_connected') && !gdTokenValid()) gdArmReauth(); });
+setTimeout(() => { if(gdToken) gdScheduleExpiry(); gdUpdateBanner(); }, 1500);
 async function gdFetch(url, opts, keepalive){
   if(!(gdToken && Date.now() < gdExpires)) throw new Error('NEEDS_AUTH');
   const o = Object.assign({}, opts || {});
@@ -1029,6 +1217,7 @@ async function pushClinicDataToCloud(showToast = false, keepAlive = false) {
     postponedItems: postponedItems || {},
     companiesList: companiesList || [],
     itemCompanies: itemCompanies || {},
+    itemAliases: itemAliases || {},
     placedOrders: placedOrders || {},
     companyInvoices: (companyInvoices || []).map(ImgStore.noImg),
     companyPayments: companyPayments || [],
@@ -1182,6 +1371,7 @@ function applyCloudData(data) {
   if (data.postponedItems && typeof data.postponedItems === 'object') postponedItems = data.postponedItems;
   if (Array.isArray(data.companiesList) && data.companiesList.length) companiesList = data.companiesList;
   if (data.itemCompanies && typeof data.itemCompanies === 'object') itemCompanies = data.itemCompanies;
+  if (data.itemAliases && typeof data.itemAliases === 'object') { itemAliases = Object.assign({}, itemAliases, data.itemAliases); try{ lsSet('clinic_item_aliases', JSON.stringify(itemAliases), true); }catch(e){} }
   if (data.placedOrders && typeof data.placedOrders === 'object') placedOrders = data.placedOrders;
   if (Array.isArray(data.companyInvoices)) companyInvoices = data.companyInvoices;
   if (Array.isArray(data.companyPayments)) companyPayments = data.companyPayments;
@@ -1498,6 +1688,7 @@ function loadLocal(){
     }
   }catch(e){}
   try{ const ic = lsGet('clinic_item_companies'); if(ic) itemCompanies = JSON.parse(ic) || {}; }catch(e){ itemCompanies = {}; }
+  try{ const ia = lsGet('clinic_item_aliases'); if(ia) itemAliases = JSON.parse(ia) || {}; }catch(e){ itemAliases = {}; }
   
   // placed orders (with backward-compat migration from legacy clinic_order_status)
   try{
@@ -1529,6 +1720,14 @@ function loadLocal(){
   try{
     const sess = sessionStorage.getItem('clinic_session');
     if(sess) currentSession = JSON.parse(sess);
+    else {
+      // the app was closed (e.g. phone Back button) and reopened: keep the staff signed in for 14h
+      const ls = JSON.parse(lsGet('clinic_session_ls') || 'null');
+      if(ls && ls.staff && ls.ts && (Date.now() - ls.ts) < 14 * 3600 * 1000){
+        currentSession = { staff: ls.staff, date: ls.date };
+        sessionStorage.setItem('clinic_session', JSON.stringify(currentSession));
+      }
+    }
   }catch(e){}
 }
 function saveLocal(skipCloud = false){
@@ -1538,6 +1737,7 @@ function saveLocal(skipCloud = false){
   lsSet('clinic_postponed_v1', JSON.stringify(postponedItems));
   lsSet('clinic_companies', JSON.stringify(companiesList));
   lsSet('clinic_item_companies', JSON.stringify(itemCompanies));
+  lsSet('clinic_item_aliases', JSON.stringify(itemAliases));
   lsSet('clinic_placed_orders', JSON.stringify(placedOrders));
   lsSet('clinic_company_invoices', JSON.stringify(ImgStore.lsInvoices()), true) || lsSet('clinic_company_invoices', JSON.stringify(ImgStore.lsInvoices(true)));
   lsSet('clinic_company_payments', JSON.stringify(companyPayments));
@@ -4085,12 +4285,8 @@ function compareInvoiceWithOrder(compName, invoiceItems){
   const processedInvoiceItems = (invoiceItems || []).map(invItem => {
     let matchedId = invItem.matchedItemId;
     if(!matchedId && invItem.name){
-      const targetName = (invItem.name || '').trim().toLowerCase();
-      const found = allItems.find(it => {
-        const iname = getItemName(it).toLowerCase();
-        return iname === targetName || iname.includes(targetName) || targetName.includes(iname);
-      });
-      if(found) matchedId = found.id;
+      const r = resolveInvoiceItem(invItem.name);
+      if(r.id != null && r.level !== 'none') matchedId = r.id;
     }
 
     let status = 'extra';
@@ -4173,6 +4369,31 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
       unitPrice: 0,
       total: 0
     }));
+  }
+
+  // ----- smart matching of invoice names to catalog items -----
+  function invEnsureMatch(it){
+    if(it.manual) return;
+    if(!it.name || !it.name.trim()){ it.matchedItemId = null; it.matchLevel = 'none'; it.cands = []; return; }
+    if(it.matchedItemId != null && it.matchLevel === undefined){ it.manual = true; it.matchLevel = 'alias'; it.cands = rankItemMatches(it.name, 6); return; }
+    const r = resolveInvoiceItem(it.name);
+    it.matchedItemId = r.id; it.matchLevel = r.level; it.cands = r.cands;
+  }
+  function invMatchCellHtml(it){
+    invEnsureMatch(it);
+    if(!it.name || !it.name.trim()) return '';
+    const lvl = it.matchedItemId == null ? 'none' : (it.matchLevel === 'maybe' ? 'maybe' : 'ok');
+    const col = lvl === 'ok' ? 'var(--ok, #1a7f4b)' : lvl === 'maybe' ? '#c77700' : 'var(--muted)';
+    const tag = lvl === 'ok' ? '✓ صنف موجود — هتتضاف الكمية عليه' : lvl === 'maybe' ? '⚠️ شبيه — راجع الصنف' : '🆕 مش موجود — هيتسجل صنف جديد';
+    const ids = new Set();
+    let opts = `<option value="">➕ صنف جديد</option>`;
+    (it.cands || []).forEach(c => { ids.add(c.it.id); opts += `<option value="${c.it.id}" ${it.matchedItemId === c.it.id ? 'selected' : ''}>${esc(getItemName(c.it))} (${Math.round(c.score * 100)}%)</option>`; });
+    if(it.matchedItemId != null && !ids.has(it.matchedItemId)){
+      const x = getAllItems().find(z => z.id === it.matchedItemId);
+      if(x) opts += `<option value="${x.id}" selected>${esc(getItemName(x))}</option>`;
+    }
+    return `<div style="font-size:.72rem;font-weight:700;color:${col};margin-top:3px">${tag}</div>
+      <select class="txt row-item-sel" style="width:100%;margin-top:2px;padding:3px 6px;font-size:.76rem;border-radius:6px;border:1.5px solid ${col}">${opts}</select>`;
   }
 
   function renderInvoiceModal(){
@@ -4317,6 +4538,7 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
                       <tr data-idx="${idx}" style="border-bottom:1px solid var(--line)">
                         <td style="padding:5px 8px">
                           <input type="text" class="txt row-item-name" value="${esc(it.name)}" placeholder="اسم الصنف..." style="width:100%;padding:4px 8px;font-size:.82rem;border-radius:6px">
+                          <div class="row-item-match">${invMatchCellHtml(it)}</div>
                         </td>
                         <td style="padding:5px 8px;text-align:center">
                           <input type="number" step="any" min="0" class="txt row-item-qty" value="${it.qty != null ? it.qty : 1}" style="width:65px;text-align:center;padding:4px 6px;font-size:.84rem;border-radius:6px;font-weight:700">
@@ -4515,8 +4737,25 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
           renderInvoiceModal();
         };
       }
+      const selMatch = tr.querySelector('.row-item-sel');
+      function bindSel(){
+        const sel = tr.querySelector('.row-item-sel');
+        if(!sel) return;
+        sel.onchange = () => {
+          const v = sel.value;
+          curItems[idx].manual = true;
+          curItems[idx].matchedItemId = v === '' ? null : Number(v);
+          curItems[idx].matchLevel = v === '' ? 'none' : 'alias';
+          const cell = tr.querySelector('.row-item-match'); if(cell){ cell.innerHTML = invMatchCellHtml(curItems[idx]); bindSel(); }
+        };
+      }
+      bindSel();
       if(nameInput){
-        nameInput.oninput = () => { curItems[idx].name = nameInput.value; };
+        nameInput.oninput = () => { curItems[idx].name = nameInput.value; curItems[idx].manual = false; curItems[idx].matchLevel = undefined; curItems[idx].matchedItemId = null; };
+        nameInput.onchange = () => {
+          const cell = tr.querySelector('.row-item-match');
+          if(cell){ cell.innerHTML = invMatchCellHtml(curItems[idx]); bindSel(); }
+        };
       }
       if(qtyInput){
         qtyInput.oninput = () => {
@@ -4570,13 +4809,14 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
       });
       totalAmount = Math.round(totalAmount * 100) / 100;
 
+      const cleanItems = validItems.map(x => ({ name: x.name, qty: x.qty, unitPrice: x.unitPrice, total: x.total, matchedItemId: x.matchedItemId == null ? null : x.matchedItemId }));
       const newInvoice = {
         id: invId,
         comp: finalComp,
         invNumber: finalInvNumber,
         date: curDate,
         type: curType,
-        items: validItems,
+        items: cleanItems,
         subtotal: totalAmount,
         tax: 0,
         discount: 0,
@@ -4593,16 +4833,9 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null){
       // Update Inventory
       const allIt = getAllItems();
       validItems.forEach(item => {
-        const itNameNorm = (item.name || '').trim().toLowerCase();
-        let matched = allIt.find(it => getItemName(it).toLowerCase() === itNameNorm);
-        
-        // If not matched, try fuzzy match (contains or starts with)
-        if(!matched){
-          matched = allIt.find(it => {
-            const iname = getItemName(it).toLowerCase();
-            return iname.includes(itNameNorm) || itNameNorm.includes(iname);
-          });
-        }
+        invEnsureMatch(item);
+        const matched = item.matchedItemId != null ? allIt.find(it => it.id === item.matchedItemId) : null;
+        if(matched && normAr(getItemName(matched)).trim() !== normAr(item.name).trim()) rememberAlias(item.name, matched.id);
 
         const q = Number(item.qty) || 0;
         let targetId = matched ? matched.id : null;
@@ -5731,6 +5964,7 @@ function openLoginModal(canCancel = false) {
 
       currentSession = { staff: staffName, date: invDate };
       sessionStorage.setItem('clinic_session', JSON.stringify(currentSession));
+      lsSet('clinic_session_ls', JSON.stringify({ staff: staffName, date: invDate, ts: Date.now() }), true);
       $('loginModal').style.display = 'none';
       render();
       initAutoNotifications();
@@ -6516,6 +6750,46 @@ if(!currentSession || !currentSession.staff){
   checkEndOfMonthReminder(true);
   showStartupAlert();
 }
+
+/* ---------- Phone Back button: close the open window instead of leaving the app ---------- */
+(function(){
+  const zoomEl = () => document.getElementById('zoomViewer');
+  const loginOpen = () => { const l = $('loginModal'); return !!(l && l.style.display === 'flex' && $('btnCancelLogin')); };
+  const sheetOpen = () => $('scrim').classList.contains('open');
+  const openCount = () => (zoomEl() ? 1 : 0) + (loginOpen() ? 1 : 0) + (sheetOpen() ? 1 : 0);
+  let depth = 0, ignore = 0, pending = false, exitArmedAt = 0;
+
+  function closeTop(){
+    const z = zoomEl();
+    if(z){ const b = z.querySelector('#zvClose'); if(b) b.click(); else z.remove(); return; }
+    if(loginOpen()){ $('loginModal').style.display = 'none'; return; }
+    if(sheetOpen()) closeSheet();
+  }
+  function sync(){
+    if(ignore > 0){ pending = true; return; }   // wait until the programmatic history.go() settles
+    const n = openCount();
+    while(depth < n){ history.pushState({ ov: ++depth }, ''); }
+    if(depth > n){ const k = depth - n; depth = n; ignore = 1; history.go(-k); }
+  }
+  try{
+    history.replaceState({ root: 1 }, '');
+    history.pushState({ guard: 1 }, '');
+  }catch(e){ return; }
+  window.addEventListener('popstate', () => {
+    if(ignore > 0){ ignore = 0; if(pending){ pending = false; sync(); } return; }
+    if(depth > 0){ depth--; closeTop(); sync(); return; }
+    // at the app's root screen: ask for a second Back press before leaving
+    const now = Date.now();
+    if(now - exitArmedAt < 2500){ exitArmedAt = 0; ignore = 0; history.back(); return; }
+    exitArmedAt = now;
+    history.pushState({ guard: 1 }, '');
+    toast('اضغط رجوع مرة تانية للخروج من البرنامج');
+  });
+  const mo = new MutationObserver(sync);
+  mo.observe($('scrim'), { attributes: true, attributeFilter: ['class'] });
+  mo.observe($('loginModal'), { attributes: true, attributeFilter: ['style'] });
+  mo.observe(document.body, { childList: true });
+})();
 </script>
 <script>
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
