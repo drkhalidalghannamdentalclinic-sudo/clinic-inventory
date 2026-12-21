@@ -311,6 +311,12 @@ h1{font-size:1.45rem;margin:0;font-weight:700;letter-spacing:0}
   .order-toolbar{border:none!important;padding:0 0 10px!important;border-bottom:2px solid #000!important}
   .order-toggle{display:none!important}
 }
+.q-suggest{position:absolute;top:calc(100% + 4px);right:0;left:0;z-index:30;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.16);max-height:min(52vh,420px);overflow-y:auto}
+.q-suggest button{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;text-align:start;background:none;border:0;border-bottom:1px solid var(--line);padding:11px 14px;font:inherit;color:var(--ink);cursor:pointer}
+.q-suggest button:hover,.q-suggest button:focus{background:var(--brand-soft)}
+.q-suggest .qs-meta{font-size:.78rem;color:var(--muted);white-space:nowrap}
+.q-suggest .qs-all{justify-content:center;color:var(--brand);font-weight:700;border-bottom:0}
+.q-suggest .qs-sep{font-size:.78rem;color:var(--muted);padding:6px 14px 2px}
 .rel-head{font-size:.85rem;color:var(--muted);padding:10px 4px 4px;font-weight:600}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" async></script>
@@ -424,6 +430,7 @@ h1{font-size:1.45rem;margin:0;font-weight:700;letter-spacing:0}
       <div class="search-box-wrap">
         <input class="search" id="q" type="search" placeholder="ابحث عن صنف… (اضغط / للبحث أو 🎙️ للتحدث)" aria-label="بحث">
         <button class="voice-search-btn" id="btnVoiceSearch" type="button" title="بحث صوتي (اضغط وتحدث للبحث)" aria-label="بحث صوتي">🎙️</button>
+        <div class="q-suggest" id="qSuggest" role="listbox" hidden></div>
       </div>
       <select class="sortsel" id="sortSel" aria-label="الفرز"><option value="auto">الفرز: تلقائي</option><option value="qtyAsc">الكمية المتبقية: الأقل أولاً</option><option value="qtyDesc">الكمية المتبقية: الأكثر أولاً</option><option value="recent">أحدث إضافة</option><option value="modified">أحدث تعديل</option><option value="expiry">الأقرب انتهاءً</option><option value="name">الاسم</option></select>
     </div>
@@ -3283,6 +3290,7 @@ function render(){
   else if(smartScore) rows.sort((a,b) => relOf(b) - relOf(a));   // searching: best matches first, then same-kind items
   else if(filter==='attention' || filter==='bad' || filter==='soon') rows.sort(byExp);
 
+  renderQSuggest(rows, relOf);
   const L=$('list');
   if(!rows.length){
     let emptyMsg = 'لا توجد نتائج.';
@@ -4230,20 +4238,18 @@ function processInvoiceImageFile(file, callback){
   reader.onload = (ev) => {
     const img = new Image();
     img.onload = () => {
-      const canvas = document.createElement('canvas');
-      const maxDim = 1000;
-      let w = img.width, h = img.height;
-      if (w > h) {
-        if (w > maxDim) { h *= maxDim / w; w = maxDim; }
-      } else {
-        if (h > maxDim) { w *= maxDim / h; h = maxDim; }
-      }
-      canvas.width = Math.round(w);
-      canvas.height = Math.round(h);
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
-      callback(dataUrl);
+      // small copy is what gets saved with the invoice; the sharp copy (up to 2400px) is only sent to the AI so small text reads fully
+      const make = (maxDim, q) => {
+        let w = img.width, h = img.height;
+        const k = Math.min(1, maxDim / Math.max(w, h));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(w * k); canvas.height = Math.round(h * k);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', q);
+      };
+      callback(make(1000, 0.78), make(2400, 0.9));
     };
     img.src = ev.target.result;
   };
@@ -4267,7 +4273,7 @@ async function analyzeInvoiceWithGeminiAI(dataUrl, progressCb){
     throw new Error('NO_API_KEY');
   }
 
-  if(progressCb) progressCb('جاري فحص الفاتورة واستخراج البيانات بواسطة الذكاء الاصطناعي (Gemini Vision)...');
+  if(progressCb) progressCb('جاري قراءة الفاتورة بالذكاء الاصطناعي...');
   
   const base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, '');
   const promptText = `أنت خبير فحص وقراءة فواتير ومشتريات الصيدليات ومستلزمات العيادات الطبية وطب الأسنان.
@@ -4275,7 +4281,7 @@ async function analyzeInvoiceWithGeminiAI(dataUrl, progressCb){
 استخرج:
 1. اسم المكان أو الصيدلية أو الشركة الموردة كما هو مكتوب في رأس الفاتورة (مثلاً: صيدلية فهمي). إن لم يكن الاسم مكتوباً بوضوح في الفاتورة فاترك companyName نصاً فارغاً "" ولا تخمّن ولا تخترع اسماً.
 2. رقم الفاتورة وتاريخها ووقتها واسم الكاشير/المستخدم إن وجد.
-3. تفاصيل جدول الأصناف: اسم كل صنف بدقة، الكمية (العبوة المشتراة)، سعر الوحدة، وإجمالي الصنف.
+3. تفاصيل جدول الأصناف: كل صف في الجدول بدون استثناء ولا تتخطى أي صف. اكتب اسم الصنف كاملاً حرفياً كما هو مكتوب بكل كلماته وأرقامه ومقاساته وألوانه ووحدته (مثل: Gutta Percha 4% 25 أو كومبوزيت Z350XT A2)، ولا تختصره ولا تترجمه ولا تصحح إملاءه. لو الاسم مكتوب على سطرين فاجمعهما في اسم واحد. ثم الكمية (العبوة المشتراة)، سعر الوحدة، وإجمالي الصنف.
 4. الإجمالي العام والخصم والصافي النهائي.
 
 أعد النتيجة فقط وحصراً بصيغة JSON صالح (valid JSON) بدون أي كود markdown وبدون أي تعليق إضافي، بالهيكل التالي تماماً:
@@ -4299,12 +4305,15 @@ async function analyzeInvoiceWithGeminiAI(dataUrl, progressCb){
   "netTotal": 100
 }`;
 
-  const models = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
+  const tries = ['gemini-flash-lite-latest', 'gemini-flash-latest'];   // popped from the end: the stronger model first
   let lastError = null;
+  let fast = true;
 
-  for(const model of models){
+  while(tries.length){
+    const model = tries.pop();
     try {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 120000);
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4320,15 +4329,17 @@ async function analyzeInvoiceWithGeminiAI(dataUrl, progressCb){
               }
             ]
           }],
-          generationConfig: {
+          generationConfig: Object.assign({
             temperature: 0.1,
             response_mime_type: 'application/json'
-          }
-        })
-      });
+          }, fast ? { thinkingConfig: { thinkingBudget: 0 }, mediaResolution: 'MEDIA_RESOLUTION_HIGH' } : {})
+        }),
+        signal: ctl.signal
+      }).finally(() => clearTimeout(timer));
 
       if(!res.ok){
         const errText = await res.text();
+        if(fast && res.status === 400){ fast = false; tries.push(model); continue; }   // model doesn't accept the speed options: same model, plain settings
         throw new Error(`خطأ من الذكاء الاصطناعي (${res.status}): ${errText}`);
       }
 
@@ -4905,6 +4916,7 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null, e
   let curType = 'purchase';
   let curNotes = '';
   let curImg = '';
+  let curImgSharp = '';
   if(editInv){ curComp = editInv.comp || ''; curDate = editInv.date || curDate; curInvNum = editInv.invNumber || ''; curType = editInv.type || 'purchase'; curNotes = editInv.notes || ''; curImg = editInv.img || ''; }
   let zoom = 1;
   let ocrRunning = false;
@@ -5160,7 +5172,7 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null, e
         setGeminiApiKey(val);
         toast('✨ تم حفظ مفتاح الذكاء الاصطناعي بنجاح!');
         if(curImg){
-          triggerScan(curImg);
+          triggerScan(curImg, curImgSharp);
         } else {
           renderInvoiceModal();
         }
@@ -5220,18 +5232,25 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null, e
     if(pickBtn && fileInput) pickBtn.onclick = () => fileInput.click();
     if(changeBtn && fileInput) changeBtn.onclick = () => fileInput.click();
 
-    function triggerScan(dataUrl){
+    function triggerScan(dataUrl, sharpUrl){
       curImg = dataUrl;
+      curImgSharp = sharpUrl || '';
       zoom = 1;
       ocrRunning = true;
-      ocrProgressText = 'جاري الفحص بالذكاء الاصطناعي...';
+      ocrProgressText = 'جاري قراءة الفاتورة بالذكاء الاصطناعي...';
       renderInvoiceModal();
-
-      recognizeInvoiceImage(dataUrl, (prog) => {
-        ocrProgressText = prog;
+      const t0 = Date.now();
+      const showProg = () => {
         const msgEl = sheet.querySelector('.invoice-split div[style*="font-weight:800"]');
-        if(msgEl) msgEl.textContent = '⏳ ' + prog;
+        if(msgEl) msgEl.textContent = '⏳ ' + ocrProgressText + ' (' + Math.round((Date.now() - t0) / 1000) + ' ث)';
+      };
+      const tick = setInterval(() => { if(!ocrRunning) clearInterval(tick); else showProg(); }, 1000);
+
+      recognizeInvoiceImage(sharpUrl || dataUrl, (prog) => {
+        ocrProgressText = prog;
+        showProg();
       }, (err, result) => {
+        clearInterval(tick);
         ocrRunning = false;
         if(err){
           if(err.message === 'NO_API_KEY'){
@@ -5256,8 +5275,8 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null, e
       fileInput.onchange = (e) => {
         const file = e.target.files[0];
         if(!file) return;
-        processInvoiceImageFile(file, (dataUrl) => {
-          triggerScan(dataUrl);
+        processInvoiceImageFile(file, (dataUrl, sharpUrl) => {
+          triggerScan(dataUrl, sharpUrl);
         });
       };
     }
@@ -5271,8 +5290,8 @@ function openInvoiceUploadModal(preselectedComp = null, preloadedItems = null, e
         e.preventDefault();
         imgPane.style.borderColor = 'var(--line)';
         if(e.dataTransfer.files && e.dataTransfer.files.length > 0){
-          processInvoiceImageFile(e.dataTransfer.files[0], (dataUrl) => {
-            triggerScan(dataUrl);
+          processInvoiceImageFile(e.dataTransfer.files[0], (dataUrl, sharpUrl) => {
+            triggerScan(dataUrl, sharpUrl);
           });
         }
       };
@@ -6875,7 +6894,45 @@ function download(name,data){
 function toast(msg){ const t=$('toast'); t.textContent=msg; t.style.display='block'; t.classList.remove('show'); void t.offsetWidth; t.classList.add('show'); clearTimeout(toast._t); toast._t=setTimeout(()=>{t.style.display='none';},2200); }
 $('sortSel').addEventListener('change',e=>{ sortBy=e.target.value; render(); });
 document.addEventListener('keydown',e=>{ if(e.key==='/' && !/INPUT|TEXTAREA|SELECT/.test((document.activeElement||{}).tagName)){ e.preventDefault(); $('q').focus(); } });
-$('q').addEventListener('input',e=>{ query=e.target.value; if(query && filter==='attention') filter='all'; render(); });
+$('q').addEventListener('input',e=>{ query=e.target.value; qSuggestOpen=true; if(query && filter==='attention') filter='all'; render(); });
+// ---------- suggestions under the search box (visible above the phone keyboard) ----------
+let qSuggestOpen = false;
+function renderQSuggest(rows, relOf){
+  const box = $('qSuggest'); if(!box) return;
+  const q = (query || '').trim();
+  if(!q || !qSuggestOpen){ box.hidden = true; box.innerHTML = ''; return; }
+  if(!rows.length){ box.innerHTML = '<div class="qs-sep">لا توجد نتائج لـ «'+esc(q)+'»</div>'; box.hidden = false; return; }
+  let html = '', sep = false;
+  rows.slice(0, 8).forEach(x => {
+    if(!sep && relOf(x) === -1){ sep = true; html += '<div class="qs-sep">🔎 من نفس النوع</div>'; }
+    const inf = x.i || {};
+    const meta = inf.hasQ ? ('الموجود: ' + formatQty(inf.total)) : '';
+    html += '<button type="button" role="option" data-qs="'+x.it.id+'"><span>'+esc(getItemName(x.it))+'</span><span class="qs-meta">'+esc(meta)+'</span></button>';
+  });
+  html += '<button type="button" class="qs-all" data-qs-all="1">عرض كل النتايج ('+rows.length+')</button>';
+  box.innerHTML = html; box.hidden = false;
+}
+function closeQSuggest(){ qSuggestOpen = false; const b = $('qSuggest'); if(b){ b.hidden = true; b.innerHTML = ''; } }
+(function(){
+  const box = $('qSuggest'), inp = $('q'); if(!box || !inp) return;
+  inp.addEventListener('focus', () => {
+    if(inp.value.trim()){ qSuggestOpen = true; render(); }
+    // phones: bring the search box to the top so the suggestions stay above the keyboard
+    if(window.innerWidth < 860) setTimeout(() => { const a = $('alertBox'); const c = document.querySelector('.controls'); const top = c ? (c.offsetTop - 4) : 0; if(a && window.scrollY < top) window.scrollTo({ top, behavior: 'smooth' }); }, 250);
+  });
+  inp.addEventListener('keydown', e => { if(e.key === 'Escape') closeQSuggest(); if(e.key === 'Enter'){ closeQSuggest(); inp.blur(); } });
+  inp.addEventListener('blur', () => setTimeout(() => { if(document.activeElement !== inp && !box.contains(document.activeElement)) closeQSuggest(); }, 200));
+  box.addEventListener('mousedown', e => e.preventDefault());   // keep the keyboard open while tapping a suggestion
+  box.addEventListener('click', e => {
+    const b = e.target.closest('button'); if(!b) return;
+    if(b.dataset.qsAll){ closeQSuggest(); inp.blur(); const L = $('list'); if(L) L.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+    const id = b.dataset.qs; closeQSuggest(); inp.blur();
+    const it = getAllItems().find(x => String(x.id) === String(id));
+    if(it) openItem(it.id);
+  });
+  document.addEventListener('click', e => { if(!e.target.closest('.search-box-wrap')) closeQSuggest(); });
+})();
+
 
 // Attach voice dictation to main search bar
 if ($('btnVoiceSearch') && $('q')) {

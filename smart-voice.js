@@ -180,6 +180,13 @@ function sTokens(str){
   }
   return out;
 }
+const _cpc = new Map();
+function conceptPrefix(q){       // synonym words that start with what was typed so far (2+ letters)
+  if(_cpc.has(q)) return _cpc.get(q);
+  const out = new Set();
+  if(q.length >= 2) _concepts.forEach((ids, w) => { if(w.length > q.length && (w.startsWith(q) || stripAr(w).startsWith(q))) ids.forEach(x => out.add(x)); });
+  _cpc.set(q, out); return out;
+}
 const _cc = new Map();
 const cOf = t => { let c = _cc.get(t); if(!c){ c = conceptsOf(t); _cc.set(t, c); } return c; };
 
@@ -223,14 +230,22 @@ function tokSim(q, t){
   if(stripAr(q) === stripAr(t)) return 0.97;
   const cq = cOf(q); if(cq.size){ const ct = cOf(t); for(const x of cq) if(ct.has(x)) return 0.95; }
   if(t.length === 1 && LETW[q] === t) return 0.95;      // «زد» = Z , «سي» = C
-  if(/\d/.test(q) || /\d/.test(t)) return (q.length >= 3 && t.startsWith(q)) ? 0.85 : 0;   // sizes/shades must match
+  if(q.length <= 2 && !/\d/.test(q)){                                   // typing the first letters: words that start with them
+    if(t.startsWith(q) || stripAr(t).startsWith(q)) return 0.8;
+    if(t.includes(' ') && t.split(' ').some(x => x.startsWith(q))) return 0.8;
+    const cp = conceptPrefix(q); if(cp.size){ const ct = cOf(t); for(const x of cp) if(ct.has(x)) return 0.7; }
+    const pq = phonKey(q), pt = phonKey(t);
+    return (pq && /[a-z]/.test(pq) && pt.startsWith(pq)) ? (pq.length >= 2 ? 0.75 : 0.6) : 0;    // «ك» also finds Composite, «c» also finds كومبوزيت
+  }
+  if(/\d/.test(q) || /\d/.test(t)) return t.startsWith(q) ? (q.length >= 3 ? 0.85 : 0.7) : 0;   // sizes/shades: whole number or the start of it while typing
   const pq = phonKey(q), pt = phonKey(t);
   if(pq.length >= 2 && pq === pt) return 0.9;
   const sq = skel(pq), st = skel(pt);
   if(sq.length >= 4 && sq === st) return 0.9;
   if(q.length >= 3 && t.startsWith(q)) return 0.85;
-  if(pq.length >= 3 && pt.startsWith(pq) && skel(pq).length >= 2) return 0.8;
+  if(pq.length >= 2 && pt.length > pq.length && pt.startsWith(pq) && /[a-z]/.test(pq)) return 0.8;   // «اون» -> UNO
   if(pq.length >= 6 && lev1(pq, pt)) return 0.8;
+  const cp = conceptPrefix(q); if(cp.size){ const ct = cOf(t); for(const x of cp) if(ct.has(x)) return 0.75; }   // «جلا» -> جلافز -> جوانتي
   return 0;
 }
 // spoken numbers / letters -> written: «زد ثري فيفتي» -> z350 , «باند خمسة» -> باند 5
@@ -265,7 +280,7 @@ function coverage(q, toks, w){
   });
   for(let i = 0; i + 1 < q.length; i++){            // «ايفر اكس» = everX
     const j = sim(q[i] + q[i+1]);
-    if(j > bests[i] || j > bests[i+1]){ bests[i] = Math.max(bests[i], j); bests[i+1] = Math.max(bests[i+1], j); }
+    if(j > Math.max(bests[i], bests[i+1])){ bests[i] = j; bests[i+1] = j; }
   }
   let got = 0, tot = 0;
   q.forEach((t, i) => { const wt = Math.min(w(t), 4) + 0.5; tot += wt; got += wt * bests[i]; });
@@ -280,6 +295,8 @@ function smartSearch(query, items, nameOf, usageOf, limit){
   const scored = rows.map(r => {
     let score = coverage(q, r.toks, w);
     score = Math.max(score, 0.85 * _dice(qt, r.tri), 0.7 * coverage(q, r.utoks, w));
+    const nn = normAr(r.nm);
+    if(nn.startsWith(normAr(query).trim())) score += 0.05; else if(nn.includes(normAr(query).trim())) score += 0.03;
     return { r, it: r.it, score };
   });
   const hits = scored.filter(x => x.score >= 0.55).sort((a, b) => b.score - a.score || a.r.nm.length - b.r.nm.length);
@@ -288,7 +305,7 @@ function smartSearch(query, items, nameOf, usageOf, limit){
   const inHits = new Set(hits.map(h => h.it));
   const related = heads.size ? scored.filter(x => !inHits.has(x.it) && x.r.toks[0] && [...heads].some(h => tokSim(h, x.r.toks[0]) >= 0.9))
     .sort((a, b) => a.r.nm.localeCompare(b.r.nm, 'ar')) : [];
-  const strip = a => a.map(x => ({ it: x.it, score: x.score }));
+  const strip = a => a.map(x => ({ it: x.it, score: Math.min(1, x.score) }));
   return { hits: strip(limit ? hits.slice(0, limit) : hits), related: strip(limit ? related.slice(0, limit) : related) };
 }
 function searchItems(query, items, nameOf, limit){ return smartSearch(query, items, nameOf, null, limit).hits; }
