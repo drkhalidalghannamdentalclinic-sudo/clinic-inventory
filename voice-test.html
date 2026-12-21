@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>تجربة البحث الصوتي</title>
+<title>تجربة البحث الذكي</title>
 <style>
 :root{
   --bg:#f3f6f5; --surface:#fff; --ink:#15303a; --muted:#5d7580; --line:#dbe5e3;
@@ -58,28 +58,12 @@ input[type=search]{width:100%;font:inherit;font-size:18px;padding:12px;border:1p
 </head>
 <body>
 <main>
-  <h1>🎙️ تجربة البحث الصوتي الجديد</h1>
-  <p class="sub">صفحة تجربة بس — مش بتغيّر أي حاجة في المخزن. دوس على المايك وقول اسم الصنف براحتك.</p>
+  <h1>🔎 تجربة البحث الذكي</h1>
+  <p class="sub">صفحة تجربة بس — مش بتغيّر أي حاجة في المخزن. اكتب اسم الصنف بأي طريقة (عربي، إنجليزي، أو كلمة بمعناها) وشوف النتايج.</p>
 
   <div class="card">
-    <label>طريقة سماع الصوت</label>
-    <div class="seg" id="eng">
-      <button data-e="auto" aria-pressed="true">تلقائي</button>
-      <button data-e="native" aria-pressed="false">سماع الموبايل</button>
-      <button data-e="gemini" aria-pressed="false">Gemini (أدق)</button>
-    </div>
-    <p class="note" id="keyNote"></p>
-  </div>
-
-  <div class="card mic">
-    <button id="mic" aria-label="ابدأ الكلام">🎤</button>
-    <div id="status">دوس على المايك واتكلم</div>
-    <div class="lvl"><div id="lvl"></div></div>
-  </div>
-
-  <div class="card">
-    <label for="q">اللي اتسمع (وممكن تكتب هنا كمان تجرب)</label>
-    <input type="search" id="q" placeholder="مثلاً: كومبوزيت اونو" autocomplete="off">
+    <label for="q">اكتب هنا</label>
+    <input type="search" id="q" placeholder="مثلاً: جلافز ، كومبوسيت ، مبرد ، اونو" autocomplete="off" autofocus>
     <div class="raw" id="raw"></div>
   </div>
 
@@ -87,15 +71,32 @@ input[type=search]{width:100%;font:inherit;font-size:18px;padding:12px;border:1p
     <div>
       <h3>✅ البحث الجديد</h3>
       <ul class="res" id="newRes"></ul>
+      <h3 id="relHead" style="margin-top:12px" hidden>من نفس النوع</h3>
+      <ul class="res" id="relRes"></ul>
     </div>
     <div>
       <h3>البحث القديم (للمقارنة)</h3>
       <ul class="res" id="oldRes"></ul>
     </div>
   </div>
-  <p class="note">جرب مثلاً: «اونو» ، «كومبوسيت» ، «بيسكو» ، «زد ثري فيفتي اي تو» ، «جوتا بيرشا تلاتين».</p>
+
+  <details class="card">
+    <summary style="cursor:pointer">🎙️ تجربة الصوت (اختياري)</summary>
+    <div class="seg" id="eng" style="margin-top:10px">
+      <button data-e="auto" aria-pressed="true">تلقائي</button>
+      <button data-e="native" aria-pressed="false">سماع الموبايل</button>
+      <button data-e="gemini" aria-pressed="false">Gemini</button>
+    </div>
+    <p class="note" id="keyNote"></p>
+    <div class="mic">
+      <button id="mic" aria-label="ابدأ الكلام">🎤</button>
+      <div id="status">دوس على المايك واتكلم</div>
+      <div class="lvl"><div id="lvl"></div></div>
+    </div>
+  </details>
+  <p class="note">جرب مثلاً: «جلافز» ، «كمامة» ، «مبرد» ، «تخدير» ، «شفاط» ، «اونو» ، «كومبوسيت» ، «بيسكو» ، «جوتا 30».</p>
 </main>
-<script src="smart-voice.js?v=1"></script>
+<script src="smart-voice.js?v=2"></script>
 <script>
 (function(){
   const $ = id => document.getElementById(id);
@@ -104,6 +105,7 @@ input[type=search]{width:100%;font:inherit;font-size:18px;padding:12px;border:1p
   let items = [], entries = {};
   try{ entries = (JSON.parse(ls('clinic_inv_v1') || '{}') || {}); if(entries && entries.entries) entries = entries.entries; }catch(e){ entries = {}; }
   const nameOf = it => (entries[it.id] && entries[it.id].customName) || it.n || '';
+  const usageOf = it => (entries[it.id] && typeof entries[it.id].customU === 'string') ? entries[it.id].customU : (it.u || '');
   const apiKey = (ls('clinic_gemini_api_key') || '').trim();
   let engine = 'auto';
   try{ engine = localStorage.getItem('voice_test_engine') || 'auto'; }catch(e){}
@@ -121,13 +123,16 @@ input[type=search]{width:100%;font:inherit;font-size:18px;padding:12px;border:1p
 
   function render(){
     const q = $('q').value.trim();
-    if(!q){ $('newRes').innerHTML = $('oldRes').innerHTML = '<li class="empty">—</li>'; $('raw').textContent = ''; return; }
+    if(!q){ $('newRes').innerHTML = $('oldRes').innerHTML = '<li class="empty">—</li>'; $('relRes').innerHTML = ''; $('relHead').hidden = true; $('raw').textContent = ''; return; }
     const sn = SmartVoice.spokenNorm(q);
     $('raw').textContent = sn !== SmartVoice.normAr(q).replace(/\s+/g, ' ').trim() ? 'اتفهم كـ: ' + sn : '';
-    const res = SmartVoice.searchItems(q, items, nameOf, 8);
-    $('newRes').innerHTML = res.length ? res.map(r => { const p = Math.round(r.score * 100); return `<li><span>${esc(nameOf(r.it))}</span><span class="pct${p < 80 ? ' mid' : ''}">${p}%</span></li>`; }).join('') : '<li class="empty">مفيش نتيجة</li>';
+    const res = SmartVoice.smartSearch(q, items, nameOf, usageOf, 0);
+    const row = r => { const p = Math.round(r.score * 100); return `<li><span>${esc(nameOf(r.it))}</span><span class="pct${p < 80 ? ' mid' : ''}">${p}%</span></li>`; };
+    $('newRes').innerHTML = res.hits.length ? res.hits.slice(0, 30).map(row).join('') : '<li class="empty">مفيش نتيجة</li>';
+    $('relHead').hidden = !res.related.length;
+    $('relRes').innerHTML = res.related.slice(0, 20).map(r => `<li><span>${esc(nameOf(r.it))}</span></li>`).join('');
     const ql = q.toLowerCase();
-    const old = items.filter(it => nameOf(it).toLowerCase().includes(ql) || String(it.u || '').toLowerCase().includes(ql)).slice(0, 8);
+    const old = items.filter(it => nameOf(it).toLowerCase().includes(ql) || String(it.u || '').toLowerCase().includes(ql)).slice(0, 30);
     $('oldRes').innerHTML = old.length ? old.map(it => `<li><span>${esc(nameOf(it))}</span></li>`).join('') : '<li class="empty">مفيش نتيجة</li>';
   }
   $('q').addEventListener('input', render);
@@ -153,7 +158,7 @@ input[type=search]{width:100%;font:inherit;font-size:18px;padding:12px;border:1p
     const m = src.match(/const ITEMS\s*=\s*(\[[\s\S]*?\]);\s*\n/);
     items = m ? JSON.parse(m[1]) : [];
     try{ const ci = JSON.parse(ls('clinic_custom_items') || '[]'); if(Array.isArray(ci)) items = items.concat(ci.filter(x => x && (x.n || x.name)).map(x => x.n ? x : Object.assign({}, x, { n: x.name }))); }catch(e){}
-    $('status').textContent = `جاهز — ${items.length} صنف. دوس على المايك واتكلم`;
+    $('status').textContent = `جاهز — ${items.length} صنف. دوس على المايك واتكلم`; $('q').placeholder = `اكتب أي اسم — فيه ${items.length} صنف`;
     render();
   }).catch(() => { $('status').textContent = '⚠️ تعذر تحميل الأصناف — اتأكد إن النت شغال'; });
 })();

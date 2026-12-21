@@ -84,6 +84,105 @@ const isCritTok = t => /\d/.test(t) || t === 'u' || t === 'l';
 function _trigrams(str){ const s = normAr(str).replace(/[^a-z0-9\u0600-\u06FF]/g, ''); const g = new Set(); for(let i = 0; i < s.length - 2; i++) g.add(s.substr(i, 3)); return g; }
 function _dice(a, b){ if(!a.size || !b.size) return 0; let c = 0; a.forEach(x => { if(b.has(x)) c++; }); return 2 * c / (a.size + b.size); }
 
+
+// ---- SEARCH synonyms: a word may belong to several groups (خيط = floss / suture). Arabic, English, Egyptian slang.
+const SEARCH_SYN_EXTRA = [
+  ['gloves','glove','جوانتي','جوانتيات','جوانتى','جلافز','جلوفز','جلوف','قفاز','قفازات','كفوف','جونتي'],
+  ['composite','كومبوزيت','كمبوزيت','كومبوسيت','كمبوسيت','resin','ريزن','ريزين','حشو ابيض','تجميلي'],
+  ['mask','masks','ماسك','ماسكات','كمامه','كمامات','face mask'],
+  ['shield','فيس','شيلد','واقي','face shield'],
+  ['syringe','syringes','سرنجه','سرنجات','سرنجة','حقنه','حقن'],
+  ['anesthetic','anaesthetic','anesthesia','بنج','مخدر','تخدير','بنچ','lidocaine','ليدوكايين','articaine','ارتيكايين'],
+  ['needle','needles','سن','سنون','ابره','ابر','tip','tips','تيب'],
+  ['file','files','فايل','فايلات','فايلز','مبرد','مبارد','rotary','روتاري','endo'],
+  ['endo','root','canal','حشو عصب','عصب','اعصاب','عصب'],
+  ['suture','sutures','خيط','خياطه','غرز','جراحي','جراحى','silk'],
+  ['floss','خيط','فلوس','خيط اسنان'],
+  ['gauze','شاش'],
+  ['cotton','قطن','رول قطن','cotton roll'],
+  ['tissue','tissues','مناديل','منديل','كلينكس','بكر'],
+  ['towel','towels','تاول','فوطه','فوط','بيب','bib','مريله'],
+  ['suction','ساكشن','شفاط','سحب','ejector'],
+  ['tray','trays','تراي','تراى','طبق','صينيه'],
+  ['impression','مقاس','مقاسات','طبعه'],
+  ['rubberbase','ربربيز','silicone','سيليكون','light body'],
+  ['alginate','الجينيت','الجينات','ألجينيت','الجينيت'],
+  ['stone','ستون','جبس','plaster'],
+  ['wire','wires','واير','اسلاك','سلك','ارش','arch'],
+  ['matrix','باند','بندات','ماتركس','ماتريكس','band','bands','sectional','سيكشنال'],
+  ['wedge','wedges','ويدج','ويدجات','وتد','اوتاد'],
+  ['disc','discs','ديسك','ديسكات','قرص','اقراص','سوفليكس'],
+  ['rubbercup','ربر كب','rubber cup','كب','فرشه تلميع'],
+  ['dam','رابردام','رابر دام','عازل','rubberdam'],
+  ['cement','سيمنت','سيمينت','اسمنت','سمنت','لزق','لاصق','لصق'],
+  ['flowable','فلوابل','فلو','flow','فلوبل'],
+  ['bond','بوند','bonding','adhesive','اداهيسف'],
+  ['etch','ايتش','اتش','etching','etchant','حمض','اسيد','acid'],
+  ['hypochlorite','هيبوكلورايت','كلور','clorox','كلوركس','صوديوم','sodium','naocl'],
+  ['gutta','gatta','جوتا','جتا','جاتا','جوتابركا','جاتابركا','جوتا بيرشا'],
+  ['paper','ورق','بيبر','كربون','carbon','articulating'],
+  ['bracket','brackets','براكيت','براكيتات','تقويم'],
+  ['elastic','elastics','الاستيك','ايلاستيك','استك','استيك','اساتك','مطاط'],
+  ['chain','سلسله','تشين','power chain','باور'],
+  ['bleaching','whitening','تبييض','تبيض','تفتيح'],
+  ['fluoride','فلورايد','فلوريد'],
+  ['blade','blades','مشرط','مشارط','scalpel','شفره'],
+  ['capsule','capsules','كبسوله','كبسولات','كبسولة','كابسول'],
+  ['post','بوست','posts','دعامه','دعامات'],
+  ['gown','جاون','gowns','روب','بالطو'],
+  ['overshoes','اوفرشوز','اوڤرشوز','شوز','كفر','غطاء حذاء'],
+  ['cap','هيدكاب','كاب','غطاء راس','غطا'],
+  ['cover','غطاء','غطا','كفر','wraping','رابنج','تغليف','wrap'],
+  ['sterilization','تعقيم','معقم','pouch','بوتش','اوتوكلاف','autoclave'],
+  ['disinfectant','تطهير','مطهر','ديتول','سبراي','spray','معقم'],
+  ['oil','زيت','lubricant'],
+  ['handpiece','هاندبيس','توربينه','موتور'],
+  ['soap','صابون','هاند واش'],
+  ['freshener','معطر','معطرات','ريحه'],
+  ['cup','cups','كوب','اكواب','كوبايات','كوبايه'],
+  ['bag','bags','كيس','اكياس'],
+  ['water','ماء','مايه','ميه','مياه'],
+  ['temporary','مؤقت','موقت','مؤقته','temp','تمب'],
+  ['crown','كراون','كروان','تاج','تيجان'],
+  ['polish','polishing','تلميع','بولش','بولشنج'],
+  ['calcium','كالسيوم','calcium hydroxide','دايكال','dycal'],
+  ['mta','ام تي ايه','بايوسيراميك','bioceramic','biocal','بايوكال','theracal','ثيراكال','تيراكال'],
+  ['sealer','سيلر','ceraseal','سيراسيل'],
+  ['envelope','اظرف','ظرف','ظروف'],
+  ['prescription','روشته','روشتات','روشتة'],
+  ['card','كروت','كارت','كارته'],
+  ['wax','شمع'],
+  ['vaseline','فازلين','vazeline'],
+  ['hemostatic','هيموستوب','وقف نزيف','نزيف','hemosponge','هيموسبونج','سبونج'],
+];
+const _concepts = (() => {
+  const m = new Map();
+  const add = (w, id) => { w = normAr(w).trim(); if(!w) return; if(!m.has(w)) m.set(w, new Set()); m.get(w).add(id); };
+  MATCH_SYN.concat(SEARCH_SYN_EXTRA).forEach(g => { const id = normAr(g[0]); g.forEach(w => { add(w, id); w.split(/\s+/).length > 1 && add(w.replace(/\s+/g, ''), id); }); });
+  return m;
+})();
+function stripAr(t){ return t.replace(/^(وال|بال|لل|ال)(?=[\u0600-\u06FF]{3})/, ''); }
+function conceptsOf(t){
+  const out = new Set();
+  [t, stripAr(t), t.replace(/(ات|ين|ون|s|es)$/, ''), stripAr(t).replace(/(ات|ين|ون)$/, ''), t.replace(/ه$/, ''), t + 'ه'].forEach(v => { const c = _concepts.get(v); c && c.forEach(x => out.add(x)); });
+  return out;
+}
+// words of a name/query without synonym replacement; two-word phrases from the synonym list stay together too
+function sTokens(str){
+  let s = normAr(str).replace(/([a-z]+\d+[a-z]*)\s+([a-z]{1,3})\b/g, '$1$2').replace(/\b(\d+)\s*%/g, '$1pct ');
+  s = s.replace(/[^a-z0-9\u0600-\u06FF]+/g, ' ').trim();
+  const words = s.split(' ').filter(t => t && !MATCH_STOP.has(t));
+  const out = [];
+  for(let i = 0; i < words.length; i++){
+    const two = words[i] + ' ' + (words[i+1] || '');
+    if(words[i+1] && _concepts.has(two)){ out.push(two); i++; continue; }
+    if(!out.includes(words[i])) out.push(words[i]);
+  }
+  return out;
+}
+const _cc = new Map();
+const cOf = t => { let c = _cc.get(t); if(!c){ c = conceptsOf(t); _cc.set(t, c); } return c; };
+
 // ---- phonetic key: lets «اونو» match «UNO», «كومبوسيت» match «composite», «بيسكو» match «Bisco»
 const AR2LAT = {'ب':'b','ت':'t','ث':'s','ج':'g','ح':'h','خ':'k','د':'d','ذ':'z','ر':'r','ز':'z','س':'s','ش':'s','ص':'s','ض':'d','ط':'t','ظ':'z','غ':'g','ف':'f','ق':'k','ك':'k','ل':'l','م':'m','ن':'n','ه':'h','پ':'b','ڤ':'f','گ':'g','ڨ':'g','ا':'A','ع':'A','و':'U','ي':'I','ء':''};
 // key with 3 vowel classes (A / I / U) so «اونو» = UNO but ≠ ENA
@@ -116,15 +215,17 @@ function lev1(a, b){   // true when edit distance <= 1
 // similarity of two tokens: 1 exact, 0.9 sounds the same, 0.85 start of the word, 0.8 nearly the same sound
 function tokSim(q, t){
   if(q === t) return 1;
+  if(stripAr(q) === stripAr(t)) return 0.97;
+  const cq = cOf(q); if(cq.size){ const ct = cOf(t); for(const x of cq) if(ct.has(x)) return 0.95; }
   if(t.length === 1 && LETW[q] === t) return 0.95;      // «زد» = Z , «سي» = C
   if(/\d/.test(q) || /\d/.test(t)) return (q.length >= 3 && t.startsWith(q)) ? 0.85 : 0;   // sizes/shades must match
   const pq = phonKey(q), pt = phonKey(t);
   if(pq.length >= 2 && pq === pt) return 0.9;
   const sq = skel(pq), st = skel(pt);
-  if(sq.length >= 3 && sq === st) return 0.9;
+  if(sq.length >= 4 && sq === st) return 0.9;
   if(q.length >= 3 && t.startsWith(q)) return 0.85;
   if(pq.length >= 3 && pt.startsWith(pq) && skel(pq).length >= 2) return 0.8;
-  if(pq.length >= 5 && lev1(pq, pt)) return 0.8;
+  if(pq.length >= 6 && lev1(pq, pt)) return 0.8;
   return 0;
 }
 // spoken numbers / letters -> written: «زد ثري فيفتي» -> z350 , «باند خمسة» -> باند 5
@@ -143,37 +244,49 @@ function spokenNorm(q){
   }
   return out.map(o => o.v).join(' ');
 }
-function buildIndex(items, nameOf){
+function buildIndex(items, nameOf, usageOf){
   const df = new Map();
-  const rows = items.map(it => { const nm = nameOf(it); const toks = matchTokens(nm); toks.forEach(t => df.set(t, (df.get(t) || 0) + 1)); return { it, nm, toks, tri: _trigrams(nm) }; });
+  const rows = items.map(it => { const nm = nameOf(it); const toks = sTokens(nm); toks.forEach(t => df.set(t, (df.get(t) || 0) + 1)); return { it, nm, toks, utoks: usageOf ? sTokens(usageOf(it) || '') : [], tri: _trigrams(nm) }; });
   const N = Math.max(1, rows.length);
   return { rows, w: t => Math.log(1 + N / (df.get(t) || 0.5)) };
 }
-// SEARCH: how much of what was said/typed is found in the item (0..1)
-function searchItems(query, items, nameOf, limit){
-  query = spokenNorm(query);
-  const q = matchTokens(query); if(!q.length) return [];
-  const { rows, w } = buildIndex(items, nameOf);
-  const qt = _trigrams(query);
-  const res = rows.map(r => {
-    let got = 0, tot = 0;
-    const bests = q.map(t => {
-      const sim = u => { let b = 0; r.toks.forEach(x => { const s = tokSim(u, x); if(s > b) b = s; }); return b; };
-      let best = sim(t);
-      if(best < 0.8 && t.length >= 6) for(let k = 3; k <= t.length - 3; k++){ const v = Math.min(sim(t.slice(0, k)), sim(t.slice(k))) * 0.9; if(v > best) best = v; }   // «ميتابوند» = Meta + بوند
-      return best;
-    });
-    for(let i = 0; i + 1 < q.length; i++){            // «ايفر اكس» = everX : two spoken words, one written word
-      let j = 0; r.toks.forEach(x => { const v = tokSim(q[i] + q[i+1], x); if(v > j) j = v; });
-      if(j > bests[i] || j > bests[i+1]){ bests[i] = Math.max(bests[i], j); bests[i+1] = Math.max(bests[i+1], j); }
-    }
-    q.forEach((t, i) => { const wt = Math.min(w(t), 4) + 0.5; tot += wt; got += wt * bests[i]; });
-    let score = tot ? got / tot : 0;
-    score = Math.max(score, 0.85 * _dice(qt, r.tri));
-    return { it: r.it, score };
-  }).filter(x => x.score >= 0.55).sort((a, b) => b.score - a.score || nameOf(a.it).length - nameOf(b.it).length);
-  return limit ? res.slice(0, limit) : res;
+function coverage(q, toks, w){
+  if(!toks.length) return 0;
+  const sim = u => { let b = 0; toks.forEach(x => { const s = tokSim(u, x); if(s > b) b = s; }); return b; };
+  const bests = q.map(t => {
+    let best = sim(t);
+    if(best < 0.8 && t.length >= 6 && !t.includes(' ')) for(let k = 3; k <= t.length - 3; k++){ const v = Math.min(sim(t.slice(0, k)), sim(t.slice(k))) * 0.9; if(v > best) best = v; }   // «ميتابوند» = Meta + بوند
+    return best;
+  });
+  for(let i = 0; i + 1 < q.length; i++){            // «ايفر اكس» = everX
+    const j = sim(q[i] + q[i+1]);
+    if(j > bests[i] || j > bests[i+1]){ bests[i] = Math.max(bests[i], j); bests[i+1] = Math.max(bests[i+1], j); }
+  }
+  let got = 0, tot = 0;
+  q.forEach((t, i) => { const wt = Math.min(w(t), 4) + 0.5; tot += wt; got += wt * bests[i]; });
+  return tot ? got / tot : 0;
 }
+// SEARCH: returns { hits:[{it,score}], related:[{it,score}] }  — related = same kind as the best hits
+function smartSearch(query, items, nameOf, usageOf, limit){
+  query = spokenNorm(query);
+  const q = sTokens(query); if(!q.length) return { hits: [], related: [] };
+  const { rows, w } = buildIndex(items, nameOf, usageOf);
+  const qt = _trigrams(query);
+  const scored = rows.map(r => {
+    let score = coverage(q, r.toks, w);
+    score = Math.max(score, 0.85 * _dice(qt, r.tri), 0.7 * coverage(q, r.utoks, w));
+    return { r, it: r.it, score };
+  });
+  const hits = scored.filter(x => x.score >= 0.55).sort((a, b) => b.score - a.score || a.r.nm.length - b.r.nm.length);
+  // same kind: items whose first word means the same as a top hit's first word (e.g. other composites, other gloves)
+  const heads = new Set(); hits.slice(0, 3).forEach(h => { const hd = h.r.toks[0]; if(hd && q.some(t => tokSim(t, hd) >= 0.9)) heads.add(hd); });
+  const inHits = new Set(hits.map(h => h.it));
+  const related = heads.size ? scored.filter(x => !inHits.has(x.it) && x.r.toks[0] && [...heads].some(h => tokSim(h, x.r.toks[0]) >= 0.9))
+    .sort((a, b) => a.r.nm.localeCompare(b.r.nm, 'ar')) : [];
+  const strip = a => a.map(x => ({ it: x.it, score: x.score }));
+  return { hits: strip(limit ? hits.slice(0, limit) : hits), related: strip(limit ? related.slice(0, limit) : related) };
+}
+function searchItems(query, items, nameOf, limit){ return smartSearch(query, items, nameOf, null, limit).hits; }
 
 // ---- speech capture
 function geminiPrompt(vocab){
@@ -186,10 +299,11 @@ async function geminiTranscribe(blob, mime, apiKey, vocab){
   let last = null;
   for(const model of ['gemini-flash-latest', 'gemini-flash-lite-latest']){
     try{
+      const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 20000);
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents: [{ parts: [{ inline_data: { mime_type: (mime || 'audio/webm').split(';')[0], data: b64 } }, { text: geminiPrompt(vocab) }] }], generationConfig: { temperature: 0 } })
-      });
+        body: JSON.stringify({ contents: [{ parts: [{ inline_data: { mime_type: (mime || 'audio/webm').split(';')[0], data: b64 } }, { text: geminiPrompt(vocab) }] }], generationConfig: { temperature: 0 } }), signal: ctl.signal
+      }).finally(() => clearTimeout(to));
       if(!res.ok) throw new Error('Gemini ' + res.status);
       const j = await res.json();
       const t = j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts && j.candidates[0].content.parts[0] && j.candidates[0].content.parts[0].text;
@@ -265,5 +379,5 @@ function listen(opts){
   return api;
 }
 
-window.SmartVoice = { spokenNorm, normAr, matchTokens, phonKey, tokSim, searchItems, listen, geminiPrompt };
+window.SmartVoice = { smartSearch, sTokens, conceptsOf, spokenNorm, normAr, matchTokens, phonKey, tokSim, searchItems, listen, geminiPrompt };
 })();
