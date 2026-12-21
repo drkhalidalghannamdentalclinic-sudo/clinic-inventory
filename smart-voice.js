@@ -186,7 +186,12 @@ const cOf = t => { let c = _cc.get(t); if(!c){ c = conceptsOf(t); _cc.set(t, c);
 // ---- phonetic key: lets «اونو» match «UNO», «كومبوسيت» match «composite», «بيسكو» match «Bisco»
 const AR2LAT = {'ب':'b','ت':'t','ث':'s','ج':'g','ح':'h','خ':'k','د':'d','ذ':'z','ر':'r','ز':'z','س':'s','ش':'s','ص':'s','ض':'d','ط':'t','ظ':'z','غ':'g','ف':'f','ق':'k','ك':'k','ل':'l','م':'m','ن':'n','ه':'h','پ':'b','ڤ':'f','گ':'g','ڨ':'g','ا':'A','ع':'A','و':'U','ي':'I','ء':''};
 // key with 3 vowel classes (A / I / U) so «اونو» = UNO but ≠ ENA
+const _pk = new Map();
 function phonKey(tok){
+  if(_pk.has(tok)) return _pk.get(tok);
+  const r = phonKey0(tok); _pk.set(tok, r); return r;
+}
+function phonKey0(tok){
   let s = normAr(tok);
   if(/[\u0600-\u06FF]/.test(s)){
     s = s.replace(/^ا(?=[وي])/, '').replace(/^ال(?=[\u0600-\u06FF]{3})/, '');
