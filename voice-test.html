@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>تجربة البحث الصوتي</title>
+<style>
+:root{
+  --bg:#f3f6f5; --surface:#fff; --ink:#15303a; --muted:#5d7580; --line:#dbe5e3;
+  --brand:#16707a; --brand-ink:#fff; --brand-soft:#e1f1f0;
+  --bad:#b3261e; --bad-soft:#fbe9e7; --ok:#23704a; --ok-soft:#e4f3ea; --warn:#9a5b00; --warn-soft:#fdf0d5;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#0f1b20; --surface:#172830; --ink:#e6f0ef; --muted:#93acb4; --line:#27404a;
+    --brand:#4fc1c9; --brand-ink:#08262a; --brand-soft:#173a40;
+    --bad:#ff8a80; --bad-soft:#3a1c1b; --ok:#6fd49b; --ok-soft:#14301f; --warn:#f3be5b; --warn-soft:#3a2d12;
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0f1b20; --surface:#172830; --ink:#e6f0ef; --muted:#93acb4; --line:#27404a;
+  --brand:#4fc1c9; --brand-ink:#08262a; --brand-soft:#173a40;
+  --bad:#ff8a80; --bad-soft:#3a1c1b; --ok:#6fd49b; --ok-soft:#14301f; --warn:#f3be5b; --warn-soft:#3a2d12;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif}
+main{max-width:640px;margin:0 auto;padding:16px 16px 40px}
+h1{font-size:20px;margin:4px 0 2px}
+.sub{color:var(--muted);font-size:14px;margin:0 0 14px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+label{font-size:14px;color:var(--muted);display:block;margin-bottom:6px}
+.seg{display:flex;gap:6px;flex-wrap:wrap}
+.seg button{flex:1 1 0;min-width:120px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:10px;padding:9px 8px;font:inherit;font-size:14px;cursor:pointer}
+.seg button[aria-pressed="true"]{background:var(--brand);color:var(--brand-ink);border-color:var(--brand)}
+.mic{display:flex;flex-direction:column;align-items:center;gap:10px;padding:8px 0}
+#mic{width:96px;height:96px;border-radius:50%;border:0;background:var(--brand);color:var(--brand-ink);font-size:40px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.15)}
+#mic.on{background:var(--bad);animation:pulse 1.2s infinite}
+@keyframes pulse{50%{transform:scale(1.06)}}
+#status{min-height:24px;text-align:center;color:var(--muted);font-size:15px}
+.lvl{width:100%;height:6px;background:var(--line);border-radius:3px;overflow:hidden}
+#lvl{height:100%;width:0;background:var(--ok);transition:width .1s}
+input[type=search]{width:100%;font:inherit;font-size:18px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+.res{list-style:none;margin:0;padding:0}
+.res li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid var(--line)}
+.res li:last-child{border-bottom:0}
+.pct{font-size:13px;padding:2px 8px;border-radius:20px;white-space:nowrap;background:var(--ok-soft);color:var(--ok)}
+.pct.mid{background:var(--warn-soft);color:var(--warn)}
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.cmp h3{font-size:14px;margin:0 0 6px;color:var(--muted)}
+.empty{color:var(--muted);font-size:14px;padding:6px 0}
+.note{font-size:13px;color:var(--muted)}
+.raw{font-size:13px;color:var(--muted);direction:rtl;word-break:break-word}
+@media (max-width:480px){.cmp{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+  <h1>🎙️ تجربة البحث الصوتي الجديد</h1>
+  <p class="sub">صفحة تجربة بس — مش بتغيّر أي حاجة في المخزن. دوس على المايك وقول اسم الصنف براحتك.</p>
+
+  <div class="card">
+    <label>طريقة سماع الصوت</label>
+    <div class="seg" id="eng">
+      <button data-e="auto" aria-pressed="true">تلقائي</button>
+      <button data-e="native" aria-pressed="false">سماع الموبايل</button>
+      <button data-e="gemini" aria-pressed="false">Gemini (أدق)</button>
+    </div>
+    <p class="note" id="keyNote"></p>
+  </div>
+
+  <div class="card mic">
+    <button id="mic" aria-label="ابدأ الكلام">🎤</button>
+    <div id="status">دوس على المايك واتكلم</div>
+    <div class="lvl"><div id="lvl"></div></div>
+  </div>
+
+  <div class="card">
+    <label for="q">اللي اتسمع (وممكن تكتب هنا كمان تجرب)</label>
+    <input type="search" id="q" placeholder="مثلاً: كومبوزيت اونو" autocomplete="off">
+    <div class="raw" id="raw"></div>
+  </div>
+
+  <div class="card cmp">
+    <div>
+      <h3>✅ البحث الجديد</h3>
+      <ul class="res" id="newRes"></ul>
+    </div>
+    <div>
+      <h3>البحث القديم (للمقارنة)</h3>
+      <ul class="res" id="oldRes"></ul>
+    </div>
+  </div>
+  <p class="note">جرب مثلاً: «اونو» ، «كومبوسيت» ، «بيسكو» ، «زد ثري فيفتي اي تو» ، «جوتا بيرشا تلاتين».</p>
+</main>
+<script src="smart-voice.js?v=1"></script>
+<script>
+(function(){
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+  const ls = k => { try{ return localStorage.getItem(k); }catch(e){ return null; } };
+  let items = [], entries = {};
+  try{ entries = (JSON.parse(ls('clinic_inv_v1') || '{}') || {}); if(entries && entries.entries) entries = entries.entries; }catch(e){ entries = {}; }
+  const nameOf = it => (entries[it.id] && entries[it.id].customName) || it.n || '';
+  const apiKey = (ls('clinic_gemini_api_key') || '').trim();
+  let engine = 'auto';
+  try{ engine = localStorage.getItem('voice_test_engine') || 'auto'; }catch(e){}
+  const hasSR = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+
+  function paintEngine(){
+    document.querySelectorAll('#eng button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.e === engine)));
+    const used = engine === 'auto' ? (apiKey ? 'gemini' : 'native') : engine;
+    $('keyNote').textContent = used === 'gemini'
+      ? (apiKey ? 'هيسجل صوتك ويبعته لـ Gemini مع لستة أصنافك عشان يكتب الأسماء صح.' : '⚠️ مفيش مفتاح Gemini على الجهاز ده — افتح البرنامج مرة واعمل مزامنة، أو اختار «سماع الموبايل».')
+      : (hasSR ? 'بيستخدم سماع الموبايل (جوجل) — مجاني ومن غير مفتاح.' : '⚠️ المتصفح ده مفيهوش سماع صوت — اختار Gemini.');
+  }
+  document.querySelectorAll('#eng button').forEach(b => b.onclick = () => { engine = b.dataset.e; try{ localStorage.setItem('voice_test_engine', engine); }catch(e){} paintEngine(); });
+  paintEngine();
+
+  function render(){
+    const q = $('q').value.trim();
+    if(!q){ $('newRes').innerHTML = $('oldRes').innerHTML = '<li class="empty">—</li>'; $('raw').textContent = ''; return; }
+    const sn = SmartVoice.spokenNorm(q);
+    $('raw').textContent = sn !== SmartVoice.normAr(q).replace(/\s+/g, ' ').trim() ? 'اتفهم كـ: ' + sn : '';
+    const res = SmartVoice.searchItems(q, items, nameOf, 8);
+    $('newRes').innerHTML = res.length ? res.map(r => { const p = Math.round(r.score * 100); return `<li><span>${esc(nameOf(r.it))}</span><span class="pct${p < 80 ? ' mid' : ''}">${p}%</span></li>`; }).join('') : '<li class="empty">مفيش نتيجة</li>';
+    const ql = q.toLowerCase();
+    const old = items.filter(it => nameOf(it).toLowerCase().includes(ql) || String(it.u || '').toLowerCase().includes(ql)).slice(0, 8);
+    $('oldRes').innerHTML = old.length ? old.map(it => `<li><span>${esc(nameOf(it))}</span></li>`).join('') : '<li class="empty">مفيش نتيجة</li>';
+  }
+  $('q').addEventListener('input', render);
+
+  let session = null;
+  const setOn = on => { $('mic').classList.toggle('on', on); $('mic').textContent = on ? '⏹️' : '🎤'; if(!on) $('lvl').style.width = '0'; };
+  $('mic').onclick = () => {
+    if(session){ session.stop(); return; }
+    if(!items.length){ $('status').textContent = 'لسه بحمّل الأصناف…'; return; }
+    setOn(true);
+    session = SmartVoice.listen({
+      engine, apiKey, vocab: items.map(nameOf),
+      onState: t => { $('status').textContent = t; },
+      onLevel: v => { $('lvl').style.width = Math.round(v * 100) + '%'; },
+      onText: t => { $('q').value = t; render(); },
+      onDone: t => { session = null; setOn(false); $('status').textContent = t ? '✔️ خلصت — شوف النتايج تحت' : 'ماسمعتش حاجة، جرب تاني'; if(t){ $('q').value = t; render(); } },
+      onError: m => { session = null; setOn(false); $('status').textContent = '⚠️ ' + m; }
+    });
+    if(session && session.engine) $('status').dataset.engine = session.engine;
+  };
+
+  fetch('index.html', { cache: 'no-store' }).then(r => r.text()).then(src => {
+    const m = src.match(/const ITEMS\s*=\s*(\[[\s\S]*?\]);\s*\n/);
+    items = m ? JSON.parse(m[1]) : [];
+    try{ const ci = JSON.parse(ls('clinic_custom_items') || '[]'); if(Array.isArray(ci)) items = items.concat(ci.filter(x => x && (x.n || x.name)).map(x => x.n ? x : Object.assign({}, x, { n: x.name }))); }catch(e){}
+    $('status').textContent = `جاهز — ${items.length} صنف. دوس على المايك واتكلم`;
+    render();
+  }).catch(() => { $('status').textContent = '⚠️ تعذر تحميل الأصناف — اتأكد إن النت شغال'; });
+})();
+</script>
+</body>
+</html>

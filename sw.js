@@ -20,8 +20,10 @@ self.addEventListener('fetch', e => {
   if (url.pathname.includes('/pricing/')) return;          // pricing app lives in its own folder: never cache it as the inventory page
   if (req.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('/')) {
     // network first so updates arrive; fall back to cache when offline
-    e.respondWith(fetch(req).then(r => { const cp = r.clone(); caches.open(VERSION).then(c => c.put('./index.html', cp)); return r; })
-      .catch(() => caches.match('./index.html')));
+    // only the app page itself is saved as the offline copy (side pages like voice-test.html must not replace it)
+    const isApp = /\/(index\.html)?$/.test(url.pathname);
+    e.respondWith(fetch(req).then(r => { if (isApp && r.ok) { const cp = r.clone(); caches.open(VERSION).then(c => c.put('./index.html', cp)); } return r; })
+      .catch(() => isApp ? caches.match('./index.html') : caches.match(req)));
     return;
   }
   e.respondWith(caches.match(req).then(hit => hit || fetch(req)));
